@@ -1,0 +1,66 @@
+{
+  "manifest_version": 3,
+  "name": "GP",
+  "short_name": "GP",
+  "version": "2.8.28",
+  "description": "AI Copilot can answer screenshot queries and assist with writing, summarizing, translating, and grammar checking.",
+  "author": "D3 DIMENSION TECHNOLOGY PTE. LTD.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAlSxN1/IpmFgPqlmbdBk6PUPjv1rfVLeuBF3C9cc6AOH7EbFhMw/FJCkBqMjqOeKHr+tP/4Jr9lFSxYAIPvTJ2lZz1dpQVQwgwsn42+aGIh5/vRE8jE8DR566fZu4gADwznB/jxwyJRusUbYXsT97HnnuzisS18JgaYlgjZ16Qv2wbgt2Z4B6AAzvCu8dPBG2WFbnV/YmuozmZvxmI03Y6i8L9IG70paoTIQIN96/BkEp5buIp4PWRRnRCHH/2z57v0g7+/jssiypQ97Up1htasI3TYoj3jjUvluMn4/tby3QgHc4lYpeMA790N/qsNryLx5WJyXXFoJ0LOUsVkjgpwIDAQAB",
+  "update_url": "https://clients2.google.com/service/update2/crx",
+  "permissions": [
+    "storage",
+    "contextMenus",
+    "activeTab",
+    "tabs",
+    "management",
+    "scripting"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    },
+    "default_title": "GP"
+  },
+  "options_ui": {
+    "open_in_tab": true,
+    "page": "options.html"
+  },
+  "commands": {
+    "take_screenshot_solve": {
+      "suggested_key": {
+        "default": "Ctrl+E",
+        "mac": "Command+E"
+      },
+      "description": "GP: Take screenshot crop and solve"
+    },
+    "open_gp_chat": {
+      "suggested_key": {
+        "default": "Ctrl+K",
+        "mac": "Command+K"
+      },
+      "description": "GP: Open AI Copilot Chat"
+    }
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

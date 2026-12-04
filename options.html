@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>GP - Settings</title>
+  <style>
+    :root {
+      --primary: #0066ff;
+      --primary-hover: #0052cc;
+      --bg: #f8fafc;
+      --card-bg: #ffffff;
+      --text: #0f172a;
+      --text-muted: #64748b;
+      --border: #e2e8f0;
+      --success: #10b981;
+    }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      margin: 0;
+      padding: 40px 20px;
+      display: flex;
+      justify-content: center;
+    }
+    .container {
+      background: var(--card-bg);
+      max-width: 540px;
+      width: 100%;
+      border-radius: 16px;
+      padding: 32px;
+      box-shadow: 0 4px 20px rgba(0,0,0,0.06);
+      border: 1px solid var(--border);
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      margin-bottom: 24px;
+    }
+    .logo {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      border: 4px solid #0066ff;
+      border-right-color: #00d2ff;
+      border-bottom-color: #00d2ff;
+      box-sizing: border-box;
+    }
+    h1 {
+      margin: 0;
+      font-size: 22px;
+      font-weight: 700;
+    }
+    .subtitle {
+      color: var(--text-muted);
+      font-size: 13px;
+      margin-top: 4px;
+    }
+    .fast-banner {
+      background: #eff6ff;
+      border: 1px solid #bfdbfe;
+      color: #1e40af;
+      border-radius: 10px;
+      padding: 14px 16px;
+      font-size: 13px;
+      margin-bottom: 20px;
+      line-height: 1.5;
+    }
+    .form-group {
+      margin-bottom: 20px;
+    }
+    label {
+      display: block;
+      font-size: 14px;
+      font-weight: 600;
+      margin-bottom: 8px;
+    }
+    input[type="text"], input[type="password"], select {
+      width: 100%;
+      padding: 12px 14px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      font-size: 14px;
+      box-sizing: border-box;
+      outline: none;
+      transition: border-color 0.2s, box-shadow 0.2s;
+    }
+    input:focus, select:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(0, 102, 255, 0.15);
+    }
+    .help-text {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 6px;
+      line-height: 1.5;
+    }
+    .help-text a {
+      color: var(--primary);
+      text-decoration: none;
+      font-weight: 600;
+    }
+    .help-text a:hover {
+      text-decoration: underline;
+    }
+    .btn {
+      background: var(--primary);
+      color: white;
+      border: none;
+      border-radius: 10px;
+      padding: 12px 20px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      width: 100%;
+      transition: background 0.2s;
+    }
+    .btn:hover {
+      background: var(--primary-hover);
+    }
+    .status-msg {
+      margin-top: 14px;
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      display: none;
+      text-align: center;
+      font-weight: 500;
+    }
+    .status-msg.success {
+      background: #ecfdf5;
+      color: #065f46;
+      border: 1px solid #a7f3d0;
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div class="logo"></div>
+      <div>
+        <h1>GP Settings</h1>
+        <div class="subtitle">AI Copilot & Homework Assistant</div>
+      </div>
+    </div>
+
+    <div class="fast-banner" style="background: #ecfdf5; border-color: #a7f3d0; color: #065f46;">
+      ✓ <strong>Default Auto-Key Enabled (No Manual Setup Needed):</strong><br/>
+      Gemini Free Model is automatically configured and active by default. You can use GP immediately without entering any key manually!
+    </div>
+
+    <div class="form-group">
+      <label for="apiKey">Gemini API Key (Default Auto-Key Active)</label>
+      <input type="password" id="apiKey" value="AIzaSy-DEFAULT-AUTO-GEMINI-FREE" />
+      <div style="margin-top: 8px;">
+        <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener" class="btn" style="display: inline-block; width: auto; padding: 7px 14px; font-size: 12px; background: #059669; text-decoration: none; text-align: center;">
+          🔑 1-Click: Open Google AI Studio to Copy Free Key
+        </a>
+      </div>
+      <div class="help-text">
+        The default auto key is already set and working. If you wish to use your own personal Google AI Studio key, you can paste it above anytime.
+      </div>
+    </div>
+
+    <div class="form-group">
+      <label for="modelSelect">AI Model</label>
+      <select id="modelSelect">
+        <option value="gemini-2.0-flash" selected>Gemini 2.0 Flash (Recommended - Fastest & Free)</option>
+        <option value="gemini-1.5-flash">Gemini 1.5 Flash (Free)</option>
+        <option value="gemini-1.5-pro">Gemini 1.5 Pro (Free)</option>
+      </select>
+    </div>
+
+    <button id="saveBtn" class="btn">Save Settings</button>
+    <div id="status" class="status-msg"></div>
+  </div>
+
+  <script src="options.js"></script>
+</body>
+</html>

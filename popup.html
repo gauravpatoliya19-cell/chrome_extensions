@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>GP AI Solver</title>
+  <style>
+    body {
+      width: 320px;
+      margin: 0;
+      padding: 16px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #ffffff;
+      color: #0f172a;
+      box-sizing: border-box;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    .logo-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .logo-badge {
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      border: 3.5px solid #0066ff;
+      border-right-color: #00d2ff;
+      border-bottom-color: #00d2ff;
+      box-sizing: border-box;
+    }
+    .title {
+      font-weight: 700;
+      font-size: 16px;
+      color: #0f172a;
+    }
+    .settings-btn {
+      background: transparent;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      padding: 4px 8px;
+      font-size: 11px;
+      cursor: pointer;
+      color: #475569;
+    }
+    .settings-btn:hover {
+      background: #f1f5f9;
+      color: #0f172a;
+    }
+    .status-indicator {
+      font-size: 12px;
+      padding: 6px 10px;
+      border-radius: 6px;
+      margin-bottom: 12px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 600;
+    }
+    .status-ok {
+      background: #ecfdf5;
+      color: #047857;
+      border: 1px solid #a7f3d0;
+    }
+    .status-warn {
+      background: #eff6ff;
+      color: #1d4ed8;
+      border: 1px solid #bfdbfe;
+    }
+    .shortcut-card {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 10px;
+      margin-bottom: 12px;
+      font-size: 12px;
+      line-height: 1.5;
+    }
+    .kbd {
+      background: #e2e8f0;
+      border: 1px solid #cbd5e1;
+      border-radius: 4px;
+      padding: 2px 5px;
+      font-weight: 700;
+      color: #0f172a;
+      font-family: monospace;
+    }
+    .last-cut-preview {
+      margin-bottom: 10px;
+      padding: 8px;
+      background: #f8fafc;
+      border: 1px dashed #cbd5e1;
+      border-radius: 8px;
+      display: none;
+    }
+    .last-cut-preview-title {
+      font-size: 11px;
+      font-weight: 600;
+      color: #64748b;
+      margin-bottom: 4px;
+    }
+    .last-cut-img {
+      max-width: 100%;
+      max-height: 80px;
+      border-radius: 6px;
+      display: block;
+      margin: 0 auto;
+    }
+    .restore-bar-btn {
+      width: 100%;
+      background: #f1f5f9;
+      color: #0f172a;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      padding: 7px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      margin-bottom: 12px;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .restore-bar-btn:hover {
+      background: #e2e8f0;
+      border-color: #94a3b8;
+    }
+    textarea {
+      width: 100%;
+      height: 70px;
+      padding: 8px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      font-size: 13px;
+      resize: none;
+      box-sizing: border-box;
+      outline: none;
+    }
+    textarea:focus {
+      border-color: #0066ff;
+      box-shadow: 0 0 0 2px rgba(0, 102, 255, 0.15);
+    }
+    .ask-btn {
+      width: 100%;
+      margin-top: 8px;
+      background: #0066ff;
+      color: white;
+      border: none;
+      border-radius: 8px;
+      padding: 9px;
+      font-weight: 600;
+      font-size: 13px;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    .ask-btn:hover {
+      background: #0052cc;
+    }
+    .answer-box {
+      margin-top: 10px;
+      padding: 10px;
+      border-radius: 8px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-left: 3px solid #0066ff;
+      font-size: 12.5px;
+      line-height: 1.5;
+      max-height: 180px;
+      overflow-y: auto;
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="logo-group">
+      <div class="logo-badge"></div>
+      <div class="title">GP</div>
+    </div>
+    <button class="settings-btn" id="openSettings">⚙️ Options</button>
+  </div>
+
+  <div id="statusBadge" class="status-indicator status-ok">
+    <span>✓</span>
+    <span id="statusText">Zero-Key Free AI Ready</span>
+  </div>
+
+  <div class="shortcut-card">
+    🔥 <strong>GP Quick Shortcuts:</strong><br/>
+    • <strong>Crop & Solve:</strong> <span class="kbd">Ctrl+E</span> or <span class="kbd">Q</span> or ✂️ icon<br/>
+    • <strong>AI Copilot Chat:</strong> <span class="kbd">Ctrl+K</span> (Writing, Math, Translate)<br/>
+    • <strong>Google Forms:</strong> Click ⚡ <strong>Ask GP</strong> on any form question<br/>
+    • <strong>Close:</strong> <span class="kbd">Q</span> or <span class="kbd">Esc</span>
+  </div>
+
+  <button id="restoreKaterPopupBtn" class="restore-bar-btn">✂️ Restore Scissors Icon on Page</button>
+
+  <div id="lastCutBox" class="last-cut-preview">
+    <div class="last-cut-preview-title">Last Stored Cut Image:</div>
+    <img id="lastCutImg" class="last-cut-img" alt="Last cut image preview" />
+  </div>
+
+  <textarea id="questionInput" placeholder="Type or paste question here..."></textarea>
+  <button id="solveBtn" class="ask-btn">⚡ Solve Question</button>
+
+  <div id="answerBox" class="answer-box"></div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
