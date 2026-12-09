@@ -145,7 +145,7 @@
     });
   }
 
-  async function syncKaterVisibility() {
+  async function syncKaterVisibility(pulseOnShow = false) {
     const state = await getKaterHideState();
     if (state.alwaysHide) {
       document.getElementById("gp-kater-btn")?.remove();
@@ -162,7 +162,7 @@
       return;
     }
     document.getElementById("gp-restore-dock")?.remove();
-    createKaterButton();
+    createKaterButton(pulseOnShow);
   }
 
   // 1. Anti-Detection & Unblock Copy/Selection on exam websites
@@ -212,7 +212,7 @@
   }
 
   // 2. Floating Scissors Button with Close Badge on Hover
-  async function createKaterButton() {
+  async function createKaterButton(pulseOnShow = false) {
     document.getElementById("gp-floating-dock")?.remove();
     document.getElementById("gp-dock-open")?.remove();
 
@@ -273,7 +273,15 @@
       }
     } catch (e) {}
 
+    if (document.getElementById("gp-kater-btn")) return;
     document.body.appendChild(katerBtn);
+
+    if (pulseOnShow) {
+      katerBtn.classList.add("gp-kater-expanded");
+      setTimeout(() => {
+        katerBtn.classList.remove("gp-kater-expanded");
+      }, 950);
+    }
 
     // Tight Edge Proximity Sensor: Kater stays hidden at the edge until cursor directly touches it
     const onWindowMouseMove = (e) => {
@@ -1986,7 +1994,7 @@
 
   if (isExtensionValid() && chrome.runtime?.onMessage) {
     try {
-      const messageListener = (message) => {
+      const messageListener = (message, _sender, sendResponse) => {
         if (message.action === "TRIGGER_GP_SOLVE" && message.question) {
           openModalAndSolve(message.question, null, null);
         }
@@ -1997,14 +2005,18 @@
           openGpChatModal();
         }
         if (message.action === "SYNC_KATER_VISIBILITY") {
-          syncKaterVisibility();
+          syncKaterVisibility(false);
         }
         if (message.action === "RESTORE_KATER") {
           sessionStorage.removeItem("gp_sidebar_disabled");
           sessionStorage.removeItem("gp_restore_dismissed");
           document.getElementById("gp-restore-dock")?.remove();
-          syncKaterVisibility();
+          syncKaterVisibility(true);
         }
+        if (typeof sendResponse === "function") {
+          sendResponse({ ok: true, version: "2.8.29" });
+        }
+        return false;
       };
       chrome.runtime.onMessage.addListener(messageListener);
       gpSignal.addEventListener("abort", () => {

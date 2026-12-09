@@ -14,13 +14,13 @@
   position: fixed;
   right: 0px;
   top: 50%;
-  transform: translateY(-50%) translateX(18px); /* Always tucked into screen edge */
+  transform: translateY(-50%) translateX(17px); /* Always tucked into screen edge */
   z-index: 2147483645;
   width: 26px;
   height: 26px;
   border-radius: 13px 0 0 13px;
-  background: rgba(148, 163, 184, 0.22);
-  opacity: 0.16; /* Subtle edge peek so it stays hidden */
+  background: rgba(148, 163, 184, 0.28);
+  opacity: 0.24; /* Subtle edge peek so it stays hidden */
   backdrop-filter: blur(12px) saturate(160%);
   -webkit-backdrop-filter: blur(12px) saturate(160%);
   display: flex;
@@ -60,7 +60,7 @@
   border-radius: 0 13px 13px 0 !important;
   border-left: none !important;
   border-right: 1px solid rgba(255, 255, 255, 0.28) !important;
-  transform: translateY(-50%) translateX(-18px);
+  transform: translateY(-50%) translateX(-17px);
   box-shadow: 2px 2px 8px rgba(0, 0, 0, 0.14);
 }
 
@@ -166,7 +166,7 @@
 
 @keyframes gp-kater-fade {
   from { opacity: 0; }
-  to { opacity: 0.16; }
+  to { opacity: 0.24; }
 }
 
 /* Disable Sidebar Icon Dialog (Image 2) */

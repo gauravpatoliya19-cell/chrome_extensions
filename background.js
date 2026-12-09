@@ -1,11 +1,23 @@
 // Background Service Worker - GP AI Exam Solver (v2.8.28)
 // Zero-Key, Zero-Login Real-Time Solver
 
+const GP_SCRIPT_VERSION = "2.8.29";
+
 function isInjectableUrl(url) {
   if (!url) return false;
-  if (!/^https?:\/\//i.test(url)) return false;
+  if (!/^(https?|file):\/\//i.test(url)) return false;
   if (/^https?:\/\/chrome(?:webstore)?\.google\.com/i.test(url)) return false;
   return true;
+}
+
+async function getActiveNormalTab() {
+  const normalTabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  const candidate = normalTabs?.[0];
+  if (candidate?.id && !candidate.url?.startsWith("chrome-extension://")) {
+    return candidate;
+  }
+  const allNormal = await chrome.tabs.query({ active: true, windowType: "normal" });
+  return allNormal?.[0] || candidate || null;
 }
 
 async function injectContentIntoTab(tabId) {
@@ -29,18 +41,21 @@ async function injectContentIntoTab(tabId) {
 async function sendMessageToTabSafe(tabId, message, tabUrl = "") {
   if (!tabId) return false;
   try {
-    await chrome.tabs.sendMessage(tabId, message);
-    return true;
-  } catch (e) {
-    if (tabUrl && !isInjectableUrl(tabUrl)) return false;
-    const injected = await injectContentIntoTab(tabId);
-    if (!injected) return false;
-    try {
-      await chrome.tabs.sendMessage(tabId, message);
+    const res = await chrome.tabs.sendMessage(tabId, message);
+    if (res && res.version === GP_SCRIPT_VERSION) {
       return true;
-    } catch (err) {
-      return false;
     }
+    // Stale content script from before extension update: re-inject latest version
+  } catch (e) {}
+
+  if (tabUrl && !isInjectableUrl(tabUrl)) return false;
+  const injected = await injectContentIntoTab(tabId);
+  if (!injected) return false;
+  try {
+    const retryRes = await chrome.tabs.sendMessage(tabId, message);
+    return Boolean(retryRes?.ok || retryRes?.version === GP_SCRIPT_VERSION);
+  } catch (err) {
+    return false;
   }
 }
 
@@ -231,16 +246,16 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
 
   if (request.action === "TRIGGER_ACTIVE_TAB_ACTION") {
-    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      const activeTab = tabs?.[0];
-      if (!activeTab?.id) {
-        sendResponse({ success: false, error: "No active tab" });
-        return;
-      }
-      triggerTabOrFallback(activeTab.id, { action: request.subAction }, activeTab.url)
-        .then((ok) => sendResponse({ success: ok }))
-        .catch((err) => sendResponse({ success: false, error: err.message }));
-    });
+    getActiveNormalTab()
+      .then((activeTab) => {
+        if (!activeTab?.id) {
+          sendResponse({ success: false, error: "No active browser tab found." });
+          return;
+        }
+        return triggerTabOrFallback(activeTab.id, { action: request.subAction }, activeTab.url)
+          .then((ok) => sendResponse({ success: ok }));
+      })
+      .catch((err) => sendResponse({ success: false, error: err.message }));
     return true;
   }
 

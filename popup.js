@@ -32,26 +32,68 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
+  const clearHostPageDisablesAndBroadcast = (subAction, done) => {
+    chrome.tabs.query({ active: true, lastFocusedWindow: true }, (tabs) => {
+      const keysToRemove = [];
+      try {
+        if (tabs[0]?.url && !tabs[0].url.startsWith("chrome-extension://")) {
+          const u = new URL(tabs[0].url);
+          keysToRemove.push("disabled_host_" + u.hostname, "disabled_page_" + u.pathname);
+        }
+      } catch (e) {}
+
+      const apply = () => {
+        chrome.storage.local.set({ kater_always_hide: false, disabled_globally: false }, () => {
+          chrome.runtime.sendMessage({ action: "SYNC_KATER_ALL_TABS", subAction }, () => {
+            if (done) done();
+          });
+        });
+      };
+
+      if (keysToRemove.length > 0) {
+        chrome.storage.local.remove(keysToRemove, apply);
+      } else {
+        apply();
+      }
+    });
+  };
+
   if (alwaysHideToggle) {
     alwaysHideToggle.addEventListener("change", () => {
       const alwaysHide = alwaysHideToggle.checked;
-      const updateObj = alwaysHide
-        ? { kater_always_hide: true }
-        : { kater_always_hide: false, disabled_globally: false };
-      chrome.storage.local.set(updateObj, () => {
-        chrome.runtime.sendMessage({
-          action: "SYNC_KATER_ALL_TABS",
-          subAction: "SYNC_KATER_VISIBILITY"
+      if (alwaysHide) {
+        chrome.storage.local.set({ kater_always_hide: true }, () => {
+          chrome.runtime.sendMessage({
+            action: "SYNC_KATER_ALL_TABS",
+            subAction: "SYNC_KATER_VISIBILITY"
+          });
         });
-      });
+      } else {
+        clearHostPageDisablesAndBroadcast("RESTORE_KATER");
+      }
     });
   }
 
   if (cropNowPopupBtn) {
     cropNowPopupBtn.addEventListener("click", () => {
+      cropNowPopupBtn.disabled = true;
+      cropNowPopupBtn.textContent = "Opening Crop...";
       chrome.runtime.sendMessage(
         { action: "TRIGGER_ACTIVE_TAB_ACTION", subAction: "TRIGGER_GP_CROP" },
-        () => window.close()
+        (res) => {
+          cropNowPopupBtn.disabled = false;
+          cropNowPopupBtn.textContent = "✂️ Cut Question";
+          if (chrome.runtime.lastError) {
+            answerBox.style.display = "block";
+            answerBox.textContent = "Please reload extension in chrome://extensions/ and try again.";
+            return;
+          }
+          if (res && res.success) {
+            setTimeout(() => window.close(), 60);
+          } else {
+            window.close();
+          }
+        }
       );
     });
   }
@@ -59,35 +101,12 @@ document.addEventListener("DOMContentLoaded", () => {
   if (restoreKaterPopupBtn) {
     restoreKaterPopupBtn.addEventListener("click", () => {
       if (alwaysHideToggle) alwaysHideToggle.checked = false;
-      chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-        const keysToRemove = [];
-        try {
-          if (tabs[0]?.url) {
-            const u = new URL(tabs[0].url);
-            keysToRemove.push("disabled_host_" + u.hostname, "disabled_page_" + u.pathname);
-          }
-        } catch (e) {}
-
-        const finishRestore = () => {
-          chrome.storage.local.set({ kater_always_hide: false, disabled_globally: false }, () => {
-            chrome.runtime.sendMessage({
-              action: "SYNC_KATER_ALL_TABS",
-              subAction: "RESTORE_KATER"
-            });
-          });
-        };
-
-        if (keysToRemove.length > 0) {
-          chrome.storage.local.remove(keysToRemove, finishRestore);
-        } else {
-          finishRestore();
-        }
+      clearHostPageDisablesAndBroadcast("RESTORE_KATER", () => {
+        restoreKaterPopupBtn.textContent = "✓ Shown!";
+        setTimeout(() => {
+          restoreKaterPopupBtn.textContent = "👁️ Show Kater";
+        }, 1500);
       });
-
-      restoreKaterPopupBtn.textContent = "✓ Shown!";
-      setTimeout(() => {
-        restoreKaterPopupBtn.textContent = "👁️ Show Kater";
-      }, 1500);
     });
   }
 
