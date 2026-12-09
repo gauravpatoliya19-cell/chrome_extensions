@@ -2,9 +2,57 @@
 // Unlimited Exam Solver with Accurate Extraction & Cropped Image Storage
 
 (() => {
-  // Clean up any legacy or duplicate elements
-  document.getElementById("gp-floating-dock")?.remove();
-  document.getElementById("gp-dock-open")?.remove();
+  // Clean up any previous instance if re-injected without refreshing the page
+  if (typeof window.__gpTeardown === "function") {
+    try {
+      window.__gpTeardown();
+    } catch (e) {}
+  }
+
+  const gpAbort = new AbortController();
+  const gpSignal = gpAbort.signal;
+  let formObserver = null;
+  let katerProximityTimer = null;
+  let autoHideInterval = null;
+
+  function removeGpElements() {
+    [
+      "gp-floating-dock",
+      "gp-dock-open",
+      "gp-kater-btn",
+      "gp-restore-dock",
+      "gp-modal",
+      "gp-floating-btn",
+      "gp-crop-overlay",
+      "gp-crop-tip",
+      "gp-disable-dialog-overlay",
+      "gp-unblock-style"
+    ].forEach((id) => document.getElementById(id)?.remove());
+  }
+
+  window.__gpTeardown = () => {
+    try {
+      gpAbort.abort();
+    } catch (e) {}
+    if (formObserver) {
+      try {
+        formObserver.disconnect();
+      } catch (e) {}
+      formObserver = null;
+    }
+    if (katerProximityTimer) {
+      clearTimeout(katerProximityTimer);
+      katerProximityTimer = null;
+    }
+    if (autoHideInterval) {
+      clearInterval(autoHideInterval);
+      autoHideInterval = null;
+    }
+    removeGpElements();
+  };
+
+  // Clean up any legacy or duplicate elements from earlier extension loads
+  removeGpElements();
 
   // Safe wrappers against Extension context invalidated error
   function isExtensionValid() {
@@ -65,21 +113,56 @@
     } catch (e) {}
   }
 
-  // Check if sidebar icon is disabled
-  async function isSidebarDisabled() {
-    if (sessionStorage.getItem("gp_sidebar_disabled") === "1") return true;
-
+  // Check if sidebar / kater icon is disabled or in Always Hide mode
+  async function getKaterHideState() {
     return new Promise((resolve) => {
       safeStorageGet(
-        ["disabled_globally", "disabled_host_" + location.hostname, "disabled_page_" + location.pathname],
+        [
+          "kater_always_hide",
+          "disabled_globally",
+          "disabled_host_" + location.hostname,
+          "disabled_page_" + location.pathname
+        ],
         (data) => {
-          if (data.disabled_globally) return resolve(true);
-          if (data["disabled_host_" + location.hostname]) return resolve(true);
-          if (data["disabled_page_" + location.pathname]) return resolve(true);
-          resolve(false);
+          if (data.kater_always_hide) {
+            return resolve({ hidden: true, alwaysHide: true });
+          }
+          if (sessionStorage.getItem("gp_sidebar_disabled") === "1") {
+            return resolve({ hidden: true, alwaysHide: false });
+          }
+          if (data.disabled_globally) {
+            return resolve({ hidden: true, alwaysHide: false });
+          }
+          if (data["disabled_host_" + location.hostname]) {
+            return resolve({ hidden: true, alwaysHide: false });
+          }
+          if (data["disabled_page_" + location.pathname]) {
+            return resolve({ hidden: true, alwaysHide: false });
+          }
+          resolve({ hidden: false, alwaysHide: false });
         }
       );
     });
+  }
+
+  async function syncKaterVisibility() {
+    const state = await getKaterHideState();
+    if (state.alwaysHide) {
+      document.getElementById("gp-kater-btn")?.remove();
+      document.getElementById("gp-restore-dock")?.remove();
+      return;
+    }
+    if (state.hidden) {
+      document.getElementById("gp-kater-btn")?.remove();
+      if (sessionStorage.getItem("gp_restore_dismissed") !== "1") {
+        createRestoreButton();
+      } else {
+        document.getElementById("gp-restore-dock")?.remove();
+      }
+      return;
+    }
+    document.getElementById("gp-restore-dock")?.remove();
+    createKaterButton();
   }
 
   // 1. Anti-Detection & Unblock Copy/Selection on exam websites
@@ -97,7 +180,7 @@
           }
           e.stopPropagation();
         },
-        true
+        { capture: true, signal: gpSignal }
       );
     });
 
@@ -110,7 +193,7 @@
     window.addEventListener(
       "visibilitychange",
       (e) => e.stopImmediatePropagation(),
-      true
+      { capture: true, signal: gpSignal }
     );
 
     const style = document.createElement("style");
@@ -133,8 +216,13 @@
     document.getElementById("gp-floating-dock")?.remove();
     document.getElementById("gp-dock-open")?.remove();
 
-    const disabled = await isSidebarDisabled();
-    if (disabled) {
+    const state = await getKaterHideState();
+    if (state.alwaysHide) {
+      document.getElementById("gp-kater-btn")?.remove();
+      document.getElementById("gp-restore-dock")?.remove();
+      return;
+    }
+    if (state.hidden) {
       if (sessionStorage.getItem("gp_restore_dismissed") !== "1") {
         createRestoreButton();
       }
@@ -187,9 +275,7 @@
 
     document.body.appendChild(katerBtn);
 
-    // Smart Mouse Proximity Sensor ("mouse aave tyare bahar aavu joiye")
-    // When mouse gets near the button / screen edge, automatically slide it OUT smoothly!
-    let proximityTimer = null;
+    // Tight Edge Proximity Sensor: Kater stays hidden at the edge until cursor directly touches it
     const onWindowMouseMove = (e) => {
       if (!katerBtn.isConnected) {
         window.removeEventListener("mousemove", onWindowMouseMove);
@@ -201,30 +287,30 @@
 
       let isNear = false;
       if (isRight) {
-        // Docked to right: check if mouse is within 70px of right edge and near Y
-        isNear = e.clientX >= window.innerWidth - 75 && Math.abs(e.clientY - (rect.top + 14)) < 110;
+        isNear = e.clientX >= window.innerWidth - 20 && Math.abs(e.clientY - (rect.top + rect.height / 2)) < 26;
       } else if (isLeft) {
-        // Docked to left: check if mouse is within 75px of left edge and near Y
-        isNear = e.clientX <= 75 && Math.abs(e.clientY - (rect.top + 14)) < 110;
+        isNear = e.clientX <= 20 && Math.abs(e.clientY - (rect.top + rect.height / 2)) < 26;
       } else {
-        // Free float: check distance to button
         const dist = Math.hypot(e.clientX - (rect.left + 13), e.clientY - (rect.top + 13));
-        isNear = dist < 75;
+        isNear = dist < 24;
       }
 
       if (isNear) {
-        if (proximityTimer) clearTimeout(proximityTimer);
+        if (katerProximityTimer) {
+          clearTimeout(katerProximityTimer);
+          katerProximityTimer = null;
+        }
         katerBtn.classList.add("gp-kater-expanded");
       } else if (katerBtn.classList.contains("gp-kater-expanded")) {
-        if (!proximityTimer) {
-          proximityTimer = setTimeout(() => {
+        if (!katerProximityTimer) {
+          katerProximityTimer = setTimeout(() => {
             katerBtn.classList.remove("gp-kater-expanded");
-            proximityTimer = null;
-          }, 180);
+            katerProximityTimer = null;
+          }, 120);
         }
       }
     };
-    window.addEventListener("mousemove", onWindowMouseMove, { passive: true });
+    window.addEventListener("mousemove", onWindowMouseMove, { passive: true, signal: gpSignal });
 
     const closeBadge = katerBtn.querySelector("#gp-kater-close-badge");
     closeBadge.addEventListener("click", (e) => {
@@ -406,8 +492,8 @@
       sessionStorage.removeItem("gp_sidebar_disabled");
       sessionStorage.removeItem("gp_restore_dismissed");
 
+      safeStorageSet({ kater_always_hide: false, disabled_globally: false });
       safeStorageRemove([
-        "disabled_globally",
         "disabled_host_" + location.hostname,
         "disabled_page_" + location.pathname
       ], () => {
@@ -433,13 +519,17 @@
     overlay.innerHTML = `
       <div id="gp-disable-dialog">
         <div class="gp-dialog-header">
-          <h3 class="gp-dialog-title">Disable Sidebar Icon</h3>
+          <h3 class="gp-dialog-title">Hide Kater Icon</h3>
           <button class="gp-dialog-close" id="gp-dialog-x">✕</button>
         </div>
 
         <div class="gp-radio-group">
           <label class="gp-radio-label">
-            <input type="radio" name="gp_disable_scope" value="visit" checked />
+            <input type="radio" name="gp_disable_scope" value="always_hide" checked />
+            <span>Always Hide (No floating button)</span>
+          </label>
+          <label class="gp-radio-label">
+            <input type="radio" name="gp_disable_scope" value="visit" />
             <span>Disable until next visit</span>
           </label>
           <label class="gp-radio-label">
@@ -452,11 +542,11 @@
           </label>
           <label class="gp-radio-label">
             <input type="radio" name="gp_disable_scope" value="globally" />
-            <span>Disable globally</span>
+            <span>Disable globally (with Restore tab)</span>
           </label>
         </div>
 
-        <div class="gp-dialog-subtext">You can re-enable in setting</div>
+        <div class="gp-dialog-subtext">Restore anytime via Right-Click → GP Kater or Extension Popup (no refresh needed)</div>
 
         <div class="gp-dialog-actions">
           <button class="gp-btn-cancel" id="gp-dialog-cancel">Cancel</button>
@@ -473,7 +563,15 @@
     overlay.querySelector("#gp-dialog-cancel").onclick = closeDialog;
 
     overlay.querySelector("#gp-dialog-confirm").onclick = () => {
-      const selected = overlay.querySelector('input[name="gp_disable_scope"]:checked')?.value || "visit";
+      const selected = overlay.querySelector('input[name="gp_disable_scope"]:checked')?.value || "always_hide";
+
+      if (selected === "always_hide") {
+        safeStorageSet({ kater_always_hide: true });
+        document.getElementById("gp-kater-btn")?.remove();
+        document.getElementById("gp-restore-dock")?.remove();
+        closeDialog();
+        return;
+      }
 
       if (selected === "visit") {
         sessionStorage.setItem("gp_sidebar_disabled", "1");
@@ -552,7 +650,7 @@
       if (isCropping) cancelCropTool();
       document.getElementById("gp-disable-dialog-overlay")?.remove();
     }
-  });
+  }, { signal: gpSignal });
 
   // 5. Floating Action Button on Selection
   function removeFloatingBtn() {
@@ -579,7 +677,7 @@
         removeFloatingBtn();
       }
     }, 60);
-  });
+  }, { signal: gpSignal });
 
   function showFloatingBtn(selection) {
     removeFloatingBtn();
@@ -619,6 +717,7 @@
   function startScreenCropTool() {
     if (isCropping) return;
     isCropping = true;
+    document.getElementById("gp-kater-btn")?.classList.remove("gp-kater-expanded");
 
     const overlay = document.createElement("div");
     overlay.id = "gp-crop-overlay";
@@ -1165,7 +1264,6 @@
   }
 
   // 5s Auto-Hide System for Answer Box
-  let autoHideInterval = null;
   let autoHideStartTime = 0;
   let isMouseOverModal = false;
   let autoHideEnabled = true;
@@ -1497,7 +1595,7 @@
         blurPanel.style.display = "none";
         blurBtn?.classList.remove("active");
       }
-    });
+    }, { signal: gpSignal });
 
     // Next Question button: Closes modal and opens screen crop immediately
     activeModal.querySelector("#gp-next-question-btn").addEventListener("click", () => {
@@ -1844,8 +1942,8 @@
     scanAndInject();
 
     try {
-      const observer = new MutationObserver(() => scanAndInject());
-      observer.observe(document.body, { childList: true, subtree: true });
+      formObserver = new MutationObserver(() => scanAndInject());
+      formObserver.observe(document.body, { childList: true, subtree: true });
     } catch (e) {}
   }
 
@@ -1857,14 +1955,38 @@
   }
 
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", init);
+    document.addEventListener("DOMContentLoaded", init, { once: true, signal: gpSignal });
   } else {
     init();
   }
 
+  // Live sync across all open tabs without refreshing when settings change
+  if (isExtensionValid() && chrome.storage?.onChanged) {
+    try {
+      const storageChangeListener = (changes, areaName) => {
+        if (areaName !== "local") return;
+        const watchedKeys = [
+          "kater_always_hide",
+          "disabled_globally",
+          "disabled_host_" + location.hostname,
+          "disabled_page_" + location.pathname
+        ];
+        if (watchedKeys.some((k) => Object.prototype.hasOwnProperty.call(changes, k))) {
+          syncKaterVisibility();
+        }
+      };
+      chrome.storage.onChanged.addListener(storageChangeListener);
+      gpSignal.addEventListener("abort", () => {
+        try {
+          chrome.storage.onChanged.removeListener(storageChangeListener);
+        } catch (e) {}
+      });
+    } catch (e) {}
+  }
+
   if (isExtensionValid() && chrome.runtime?.onMessage) {
     try {
-      chrome.runtime.onMessage.addListener((message) => {
+      const messageListener = (message) => {
         if (message.action === "TRIGGER_GP_SOLVE" && message.question) {
           openModalAndSolve(message.question, null, null);
         }
@@ -1874,12 +1996,21 @@
         if (message.action === "TRIGGER_GP_CHAT") {
           openGpChatModal();
         }
+        if (message.action === "SYNC_KATER_VISIBILITY") {
+          syncKaterVisibility();
+        }
         if (message.action === "RESTORE_KATER") {
           sessionStorage.removeItem("gp_sidebar_disabled");
           sessionStorage.removeItem("gp_restore_dismissed");
           document.getElementById("gp-restore-dock")?.remove();
-          createKaterButton();
+          syncKaterVisibility();
         }
+      };
+      chrome.runtime.onMessage.addListener(messageListener);
+      gpSignal.addEventListener("abort", () => {
+        try {
+          chrome.runtime.onMessage.removeListener(messageListener);
+        } catch (e) {}
       });
     } catch (e) {}
   }

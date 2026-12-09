@@ -1,20 +1,209 @@
 // Background Service Worker - GP AI Exam Solver (v2.8.28)
 // Zero-Key, Zero-Login Real-Time Solver
 
-chrome.runtime.onInstalled.addListener(() => {
-  chrome.contextMenus.create({
-    id: "gp-solve-selection",
-    title: "✂️ Solve with GP [Q]",
-    contexts: ["selection"]
+function isInjectableUrl(url) {
+  if (!url) return false;
+  if (!/^https?:\/\//i.test(url)) return false;
+  if (/^https?:\/\/chrome(?:webstore)?\.google\.com/i.test(url)) return false;
+  return true;
+}
+
+async function injectContentIntoTab(tabId) {
+  try {
+    await chrome.scripting.insertCSS({
+      target: { tabId },
+      files: ["content.css"]
+    });
+  } catch (e) {}
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ["content.js"]
+    });
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function sendMessageToTabSafe(tabId, message, tabUrl = "") {
+  if (!tabId) return false;
+  try {
+    await chrome.tabs.sendMessage(tabId, message);
+    return true;
+  } catch (e) {
+    if (tabUrl && !isInjectableUrl(tabUrl)) return false;
+    const injected = await injectContentIntoTab(tabId);
+    if (!injected) return false;
+    try {
+      await chrome.tabs.sendMessage(tabId, message);
+      return true;
+    } catch (err) {
+      return false;
+    }
+  }
+}
+
+async function injectAllOpenTabs() {
+  try {
+    const tabs = await chrome.tabs.query({});
+    for (const tab of tabs) {
+      if (tab.id && isInjectableUrl(tab.url)) {
+        await injectContentIntoTab(tab.id);
+      }
+    }
+  } catch (e) {}
+}
+
+async function broadcastToAllTabs(message) {
+  try {
+    const tabs = await chrome.tabs.query({});
+    await Promise.all(
+      tabs
+        .filter((t) => t.id && isInjectableUrl(t.url))
+        .map((t) => sendMessageToTabSafe(t.id, message, t.url))
+    );
+  } catch (e) {}
+}
+
+function setupContextMenus() {
+  chrome.storage.local.get(["kater_always_hide"], (data) => {
+    const alwaysHide = Boolean(data.kater_always_hide);
+    chrome.contextMenus.removeAll(() => {
+      chrome.contextMenus.create({
+        id: "gp-solve-selection",
+        title: "✂️ Solve with GP [Q]",
+        contexts: ["selection"]
+      });
+
+      chrome.contextMenus.create({
+        id: "gp-kater-menu",
+        title: "✂️ GP Kater",
+        contexts: ["all"]
+      });
+
+      chrome.contextMenus.create({
+        id: "gp-kater-crop",
+        parentId: "gp-kater-menu",
+        title: "✂️ Cut & Solve Question [Q]",
+        contexts: ["all"]
+      });
+
+      chrome.contextMenus.create({
+        id: "gp-kater-always-hide",
+        parentId: "gp-kater-menu",
+        type: "checkbox",
+        checked: alwaysHide,
+        title: "🙈 Always Hide Kater",
+        contexts: ["all"]
+      });
+
+      chrome.contextMenus.create({
+        id: "gp-kater-show",
+        parentId: "gp-kater-menu",
+        title: "👁️ Show / Restore Kater Now",
+        contexts: ["all"]
+      });
+
+      chrome.contextMenus.create({
+        id: "gp-kater-chat",
+        parentId: "gp-kater-menu",
+        title: "💬 Open GP AI Chat [Ctrl+K]",
+        contexts: ["all"]
+      });
+    });
   });
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  setupContextMenus();
+  injectAllOpenTabs();
 });
 
-chrome.contextMenus.onClicked.addListener((info, tab) => {
+chrome.runtime.onStartup.addListener(() => {
+  setupContextMenus();
+});
+
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName === "local" && changes.kater_always_hide) {
+    try {
+      chrome.contextMenus.update("gp-kater-always-hide", {
+        checked: Boolean(changes.kater_always_hide.newValue)
+      });
+    } catch (e) {}
+  }
+});
+
+async function openPopupFallback(mode, question = "") {
+  if (question) {
+    await chrome.storage.local.set({ gp_pending_question: question });
+  }
+  const suffix = mode ? `?mode=${encodeURIComponent(mode)}` : "";
+  await chrome.windows.create({
+    url: chrome.runtime.getURL(`popup.html${suffix}`),
+    type: "popup",
+    width: 380,
+    height: 540
+  });
+}
+
+async function triggerTabOrFallback(tabId, message, tabUrl = "") {
+  const sent = await sendMessageToTabSafe(tabId, message, tabUrl);
+  if (sent) return true;
+
+  if (message.action === "TRIGGER_GP_SOLVE" && message.question) {
+    await openPopupFallback("autosolve", message.question);
+  } else if (message.action === "TRIGGER_GP_CHAT") {
+    await openPopupFallback("chat");
+  } else if (message.action === "TRIGGER_GP_CROP") {
+    await openPopupFallback("restricted");
+  }
+  return false;
+}
+
+chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId === "gp-solve-selection" && info.selectionText && tab?.id) {
-    chrome.tabs.sendMessage(tab.id, {
-      action: "TRIGGER_GP_SOLVE",
-      question: info.selectionText
-    });
+    await triggerTabOrFallback(
+      tab.id,
+      { action: "TRIGGER_GP_SOLVE", question: info.selectionText },
+      tab.url
+    );
+    return;
+  }
+
+  if (info.menuItemId === "gp-kater-crop" && tab?.id) {
+    await triggerTabOrFallback(tab.id, { action: "TRIGGER_GP_CROP" }, tab.url);
+    return;
+  }
+
+  if (info.menuItemId === "gp-kater-chat" && tab?.id) {
+    await triggerTabOrFallback(tab.id, { action: "TRIGGER_GP_CHAT" }, tab.url);
+    return;
+  }
+
+  if (info.menuItemId === "gp-kater-always-hide") {
+    const alwaysHide = Boolean(info.checked);
+    const updatePayload = alwaysHide
+      ? { kater_always_hide: true }
+      : { kater_always_hide: false, disabled_globally: false };
+    await chrome.storage.local.set(updatePayload);
+    await broadcastToAllTabs({ action: "SYNC_KATER_VISIBILITY" });
+    return;
+  }
+
+  if (info.menuItemId === "gp-kater-show") {
+    const keysToRemove = [];
+    try {
+      if (tab?.url) {
+        const u = new URL(tab.url);
+        keysToRemove.push("disabled_host_" + u.hostname, "disabled_page_" + u.pathname);
+      }
+    } catch (e) {}
+    if (keysToRemove.length > 0) {
+      await chrome.storage.local.remove(keysToRemove);
+    }
+    await chrome.storage.local.set({ kater_always_hide: false, disabled_globally: false });
+    await broadcastToAllTabs({ action: "RESTORE_KATER" });
   }
 });
 
@@ -24,9 +213,9 @@ if (chrome.commands?.onCommand) {
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       if (tabs && tabs[0]?.id) {
         if (command === "take_screenshot_solve") {
-          chrome.tabs.sendMessage(tabs[0].id, { action: "TRIGGER_GP_CROP" });
+          triggerTabOrFallback(tabs[0].id, { action: "TRIGGER_GP_CROP" }, tabs[0].url);
         } else if (command === "open_gp_chat") {
-          chrome.tabs.sendMessage(tabs[0].id, { action: "TRIGGER_GP_CHAT" });
+          triggerTabOrFallback(tabs[0].id, { action: "TRIGGER_GP_CHAT" }, tabs[0].url);
         }
       }
     });
@@ -34,6 +223,27 @@ if (chrome.commands?.onCommand) {
 }
 
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  if (request.action === "SYNC_KATER_ALL_TABS") {
+    broadcastToAllTabs({ action: request.subAction || "SYNC_KATER_VISIBILITY" })
+      .then(() => sendResponse({ success: true }))
+      .catch((err) => sendResponse({ success: false, error: err.message }));
+    return true;
+  }
+
+  if (request.action === "TRIGGER_ACTIVE_TAB_ACTION") {
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      const activeTab = tabs?.[0];
+      if (!activeTab?.id) {
+        sendResponse({ success: false, error: "No active tab" });
+        return;
+      }
+      triggerTabOrFallback(activeTab.id, { action: request.subAction }, activeTab.url)
+        .then((ok) => sendResponse({ success: ok }))
+        .catch((err) => sendResponse({ success: false, error: err.message }));
+    });
+    return true;
+  }
+
   if (request.action === "SOLVE_QUESTION") {
     handleSolveQuestion(request.question, request.imageBase64, request.pageContext)
       .then((res) => sendResponse(res))

@@ -6,8 +6,10 @@
   <title>GP AI Solver</title>
   <style>
     body {
-      width: 320px;
-      margin: 0;
+      min-width: 320px;
+      width: 100%;
+      max-width: 420px;
+      margin: 0 auto;
       padding: 16px;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       background: #ffffff;
@@ -123,12 +125,47 @@
       font-size: 12px;
       font-weight: 600;
       cursor: pointer;
-      margin-bottom: 12px;
+      margin-bottom: 8px;
       transition: background 0.15s, border-color 0.15s;
     }
     .restore-bar-btn:hover {
       background: #e2e8f0;
       border-color: #94a3b8;
+    }
+    .kater-controls-card {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 8px 10px;
+      margin-bottom: 10px;
+    }
+    .kater-toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 600;
+      color: #0f172a;
+      margin-bottom: 8px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .kater-toggle-row input[type="checkbox"] {
+      width: 16px;
+      height: 16px;
+      accent-color: #0066ff;
+      cursor: pointer;
+      margin: 0;
+    }
+    .kater-btn-row {
+      display: flex;
+      gap: 6px;
+    }
+    .kater-btn-row .restore-bar-btn {
+      margin-bottom: 0;
+      flex: 1;
+      font-size: 11.5px;
+      padding: 6px 8px;
     }
     textarea {
       width: 100%;
@@ -198,7 +235,16 @@
     • <strong>Close:</strong> <span class="kbd">Q</span> or <span class="kbd">Esc</span>
   </div>
 
-  <button id="restoreKaterPopupBtn" class="restore-bar-btn">✂️ Restore Scissors Icon on Page</button>
+  <div class="kater-controls-card">
+    <label class="kater-toggle-row" for="alwaysHideKaterToggle">
+      <span>🙈 Always Hide Kater Icon</span>
+      <input type="checkbox" id="alwaysHideKaterToggle" />
+    </label>
+    <div class="kater-btn-row">
+      <button id="cropNowPopupBtn" class="restore-bar-btn">✂️ Cut Question</button>
+      <button id="restoreKaterPopupBtn" class="restore-bar-btn">👁️ Show Kater</button>
+    </div>
+  </div>
 
   <div id="lastCutBox" class="last-cut-preview">
     <div class="last-cut-preview-title">Last Stored Cut Image:</div>

@@ -9,26 +9,26 @@
   user-select: text !important;
 }
 
-/* Floating Scissors Button (Kater) with Auto-Hide & Hover Slide-Out */
+/* Floating Scissors Button (Kater) - Always Auto-Hide at Edge Until Direct Hover */
 #gp-kater-btn {
   position: fixed;
   right: 0px;
   top: 50%;
-  transform: translateY(-50%) translateX(16px); /* Auto-hidden into screen edge */
+  transform: translateY(-50%) translateX(18px); /* Always tucked into screen edge */
   z-index: 2147483645;
   width: 26px;
   height: 26px;
   border-radius: 13px 0 0 13px;
-  background: rgba(255, 255, 255, 0.40);
-  opacity: 0.22; /* Auto-hide subtle presence so it doesn't disturb questions */
-  backdrop-filter: blur(12px) saturate(180%);
-  -webkit-backdrop-filter: blur(12px) saturate(180%);
+  background: rgba(148, 163, 184, 0.22);
+  opacity: 0.16; /* Subtle edge peek so it stays hidden */
+  backdrop-filter: blur(12px) saturate(160%);
+  -webkit-backdrop-filter: blur(12px) saturate(160%);
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid rgba(255, 255, 255, 0.6);
+  border: 1px solid rgba(255, 255, 255, 0.28);
   border-right: none;
-  box-shadow: -2px 2px 10px rgba(0, 0, 0, 0.12);
+  box-shadow: -2px 2px 8px rgba(0, 0, 0, 0.14);
   cursor: pointer;
   transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease, background 0.2s ease, box-shadow 0.2s ease, border-radius 0.2s ease;
   user-select: none;
@@ -38,7 +38,7 @@
   animation: gp-kater-fade 0.2s ease-out;
 }
 
-/* Mouse hover OR Proximity: Slide OUT completely ("mouse aave tyare bahar aavu joiye") */
+/* Mouse hover OR direct edge proximity: Slide OUT smoothly */
 #gp-kater-btn:hover,
 #gp-kater-btn.gp-kater-expanded {
   transform: translateY(-50%) translateX(-8px) scale(1.15) !important;
@@ -59,9 +59,9 @@
   right: auto !important;
   border-radius: 0 13px 13px 0 !important;
   border-left: none !important;
-  border-right: 1px solid rgba(255, 255, 255, 0.6) !important;
-  transform: translateY(-50%) translateX(-16px);
-  box-shadow: 2px 2px 10px rgba(0, 0, 0, 0.12);
+  border-right: 1px solid rgba(255, 255, 255, 0.28) !important;
+  transform: translateY(-50%) translateX(-18px);
+  box-shadow: 2px 2px 8px rgba(0, 0, 0, 0.14);
 }
 
 #gp-kater-btn.gp-dock-left:hover,
@@ -74,10 +74,10 @@
 
 /* Free floating idle auto-hide (if positioned away from edges) */
 #gp-kater-btn.gp-moved {
-  opacity: 0.22;
-  transform: scale(0.85) !important;
+  opacity: 0.16;
+  transform: scale(0.82) !important;
   border-radius: 50% !important;
-  border: 1px solid rgba(255, 255, 255, 0.6) !important;
+  border: 1px solid rgba(255, 255, 255, 0.35) !important;
 }
 
 #gp-kater-btn.gp-moved:hover,
@@ -165,8 +165,8 @@
 }
 
 @keyframes gp-kater-fade {
-  from { opacity: 0; transform: translateY(-50%) translateX(20px); }
-  to { opacity: 1; transform: translateY(-50%) translateX(0); }
+  from { opacity: 0; }
+  to { opacity: 0.16; }
 }
 
 /* Disable Sidebar Icon Dialog (Image 2) */
