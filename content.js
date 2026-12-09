@@ -935,32 +935,35 @@
       }
     } catch (err) {}
 
-    // Method 2B: Shadow DOM Traversal for web-component test portals
-    try {
-      const scanShadowRoots = (root) => {
-        if (!root) return;
-        const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
-        for (const el of all) {
-          if (el.shadowRoot) scanShadowRoots(el.shadowRoot);
-          const r = el.getBoundingClientRect();
-          if (r.width > 0 && r.height > 0) {
-            const intersects = !(
-              r.right < cropRect.left - 4 ||
-              r.left > cropRect.right + 4 ||
-              r.bottom < cropRect.top - 4 ||
-              r.top > cropRect.bottom + 4
-            );
-            if (intersects && el.childElementCount === 0) {
-              const txt = (el.innerText || el.textContent || "").trim();
-              if (txt && !isGarbage(txt)) {
-                collected.push({ text: txt, top: r.top, left: r.left });
+    // Method 2B: Shadow DOM Traversal for web-component test portals (only when needed)
+    if (collected.length < 2) {
+      try {
+        const scanShadowRoots = (root) => {
+          if (!root) return;
+          const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
+          for (const el of all) {
+            if (el.shadowRoot) scanShadowRoots(el.shadowRoot);
+            if (!root.host) continue;
+            const r = el.getBoundingClientRect();
+            if (r.width > 0 && r.height > 0) {
+              const intersects = !(
+                r.right < cropRect.left - 4 ||
+                r.left > cropRect.right + 4 ||
+                r.bottom < cropRect.top - 4 ||
+                r.top > cropRect.bottom + 4
+              );
+              if (intersects && el.childElementCount === 0) {
+                const txt = (el.innerText || el.textContent || "").trim();
+                if (txt && !isGarbage(txt)) {
+                  collected.push({ text: txt, top: r.top, left: r.left });
+                }
               }
             }
           }
-        }
-      };
-      scanShadowRoots(document.body);
-    } catch (e) {}
+        };
+        scanShadowRoots(document.body);
+      } catch (e) {}
+    }
 
     // Method 3: Check visible exam iframes (TCS iON, Online Test Players)
     try {
@@ -1109,10 +1112,10 @@
             const cropWidth = Math.min(img.naturalWidth - cropLeft, (rect.width + (padX * 2)) * scaleX);
             const cropHeight = Math.min(img.naturalHeight - cropTop, (rect.height + (padY * 2)) * scaleY);
 
-            // Fast Image Processing: Downscale if large so upload and AI processing is instantaneous
+            // Fast Image Processing: Compact downscale for rapid upload & AI inference
             let targetW = Math.max(1, Math.round(cropWidth));
             let targetH = Math.max(1, Math.round(cropHeight));
-            const MAX_DIM = 850;
+            const MAX_DIM = 680;
             if (targetW > MAX_DIM || targetH > MAX_DIM) {
               const ratio = Math.min(MAX_DIM / targetW, MAX_DIM / targetH);
               targetW = Math.max(1, Math.round(targetW * ratio));
@@ -1124,7 +1127,7 @@
             canvas.height = targetH;
             const ctx = canvas.getContext("2d");
             ctx.imageSmoothingEnabled = true;
-            ctx.imageSmoothingQuality = "high";
+            ctx.imageSmoothingQuality = "medium";
 
             ctx.drawImage(
               img,
@@ -1138,8 +1141,8 @@
               targetH
             );
 
-            // High-clarity JPEG (90% smaller payload than raw PNG)
-            dataUrlResult = canvas.toDataURL("image/jpeg", 0.88);
+            // Compact JPEG for fast upload
+            dataUrlResult = canvas.toDataURL("image/jpeg", 0.78);
             imageBase64 = dataUrlResult.split(",")[1];
 
             // STORE CUT IMAGE IN CHROME STORAGE & MEMORY

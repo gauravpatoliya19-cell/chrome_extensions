@@ -999,6 +999,24 @@ const EXAM_KNOWLEDGE_BASE = [
   }
 ];
 
+const ANSWER_CACHE = new Map();
+const MAX_CACHE_ENTRIES = 60;
+
+function getCacheKey(cleanQ, imageBase64) {
+  const qPart = (cleanQ || "").toLowerCase().replace(/\s+/g, " ").trim().slice(0, 220);
+  const imgPart = imageBase64 ? `${imageBase64.length}:${imageBase64.slice(0, 48)}` : "";
+  return `${qPart}__${imgPart}`;
+}
+
+function setAnswerCache(key, answer) {
+  if (!key || !answer) return;
+  if (ANSWER_CACHE.size >= MAX_CACHE_ENTRIES) {
+    const firstKey = ANSWER_CACHE.keys().next().value;
+    if (firstKey !== undefined) ANSWER_CACHE.delete(firstKey);
+  }
+  ANSWER_CACHE.set(key, answer);
+}
+
 async function handleSolveQuestion(question, imageBase64, pageContext = {}) {
   // 1. Filter out button labels and accidental noise
   let cleanQ = (question || "").trim();
@@ -1006,7 +1024,22 @@ async function handleSolveQuestion(question, imageBase64, pageContext = {}) {
     cleanQ = "";
   }
 
-  // 2. Check for user-provided Gemini API key
+  const isExplainRequest = /explain step-by-step/i.test(cleanQ);
+  const cacheKey = isExplainRequest ? "" : getCacheKey(cleanQ, imageBase64);
+  if (cacheKey && ANSWER_CACHE.has(cacheKey)) {
+    return { success: true, answer: ANSWER_CACHE.get(cacheKey) };
+  }
+
+  // 2. Instant Math Engine (0.001s) - runs before any storage/network wait
+  if (cleanQ) {
+    const mathRes = trySolveMath(cleanQ);
+    if (mathRes) {
+      if (cacheKey) setAnswerCache(cacheKey, mathRes);
+      return { success: true, answer: mathRes };
+    }
+  }
+
+  // 3. Check for user-provided Gemini API key
   const data = await new Promise((resolve) => {
     chrome.storage.sync.get(["gp_api_key", "gp_model"], (syncData) => {
       chrome.storage.local.get(["gp_api_key", "gp_model", "gp_gemini_key"], (localData) => {
@@ -1020,22 +1053,17 @@ async function handleSolveQuestion(question, imageBase64, pageContext = {}) {
 
   if (apiKey && apiKey.length > 35 && !apiKey.includes("DEFAULT")) {
     try {
-      const res = await solveWithGeminiAPI(cleanQ, imageBase64, apiKey, model);
-      if (res && res.success && res.answer) return res;
+      const res = await solveWithGeminiAPI(cleanQ, imageBase64, apiKey, model, isExplainRequest);
+      if (res && res.success && res.answer) {
+        if (cacheKey) setAnswerCache(cacheKey, res.answer);
+        return res;
+      }
     } catch (e) {
       console.warn("Cloud Gemini attempt error:", e);
     }
   }
 
-  // 3. Instant Math Engine (0.001s)
-  if (cleanQ) {
-    const mathRes = trySolveMath(cleanQ);
-    if (mathRes) {
-      return { success: true, answer: mathRes };
-    }
-  }
-
-  // 4. Free AI Exam Solver (Zero-Key Fast Network AI Engine)
+  // 4. Instant High-Confidence Local Knowledge Base Pre-check (0.001s)
   const parsedMCQ = extractMCQ(cleanQ);
   let queryToSolve = cleanQ;
   const isMCQ = parsedMCQ.options && parsedMCQ.options.length >= 2;
@@ -1044,11 +1072,35 @@ async function handleSolveQuestion(question, imageBase64, pageContext = {}) {
     queryToSolve = `${parsedMCQ.question}\n${parsedMCQ.options.map((o) => `(${o.letter}) ${o.text}`).join("\n")}`;
   }
 
-  // If crop image exists and clean text is empty or too short, SOLVE DIRECTLY WITH VISION / OCR!
+  if (!isExplainRequest && cleanQ && cleanQ.length > 4) {
+    const normCheck = (isMCQ ? parsedMCQ.question : cleanQ).toLowerCase();
+    for (const entry of EXAM_KNOWLEDGE_BASE) {
+      const matchedTriggers = entry.triggers.filter((t) => normCheck.includes(t));
+      if (matchedTriggers.length === entry.triggers.length && entry.triggers.length >= 2) {
+        if (isMCQ) {
+          const optMatch = parsedMCQ.options.find((opt) =>
+            entry.keywords.some((kw) => opt.text.toLowerCase().includes(kw))
+          );
+          if (optMatch) {
+            const instantAns = `**Direct Answer: (${optMatch.letter}) ${optMatch.text}**\n\n**Explanation:** ${entry.explanation}`;
+            if (cacheKey) setAnswerCache(cacheKey, instantAns);
+            return { success: true, answer: instantAns };
+          }
+        } else {
+          const instantAns = `**Direct Answer: ${entry.preferredOption}**\n\n**Explanation:** ${entry.explanation}`;
+          if (cacheKey) setAnswerCache(cacheKey, instantAns);
+          return { success: true, answer: instantAns };
+        }
+      }
+    }
+  }
+
+  // 5. Fast Parallel AI Solver (Text + Vision/OCR)
   if (imageBase64 && (!queryToSolve || queryToSolve.length < 15)) {
     try {
-      const visionAns = await solveWithVisionOrOCR(imageBase64, cleanQ, pageContext);
+      const visionAns = await solveWithVisionOrOCR(imageBase64, cleanQ, pageContext, isExplainRequest);
       if (visionAns && visionAns.length > 3 && !visionAns.includes("Please upload") && !visionAns.includes("paste the screenshot")) {
+        if (cacheKey) setAnswerCache(cacheKey, visionAns);
         return { success: true, answer: visionAns };
       }
     } catch (e) {
@@ -1058,8 +1110,9 @@ async function handleSolveQuestion(question, imageBase64, pageContext = {}) {
 
   if (queryToSolve && queryToSolve.length > 2) {
     try {
-      const aiAnswer = await solveWithFreeAI(queryToSolve, isMCQ);
+      const aiAnswer = await solveWithFreeAI(queryToSolve, isMCQ, isExplainRequest);
       if (aiAnswer && aiAnswer.length > 3 && !aiAnswer.includes("Free limit reached") && !aiAnswer.includes("Payment Required") && !aiAnswer.includes("Please upload") && !aiAnswer.includes("paste the screenshot")) {
+        if (cacheKey) setAnswerCache(cacheKey, aiAnswer);
         return { success: true, answer: aiAnswer };
       }
     } catch (e) {
@@ -1067,11 +1120,11 @@ async function handleSolveQuestion(question, imageBase64, pageContext = {}) {
     }
   }
 
-  // Fallback to Vision / OCR if text AI failed or image was available
-  if (imageBase64) {
+  if (imageBase64 && (!queryToSolve || queryToSolve.length < 30)) {
     try {
-      const visionFallback = await solveWithVisionOrOCR(imageBase64, cleanQ, pageContext);
+      const visionFallback = await solveWithVisionOrOCR(imageBase64, cleanQ, pageContext, isExplainRequest);
       if (visionFallback && visionFallback.length > 3 && !visionFallback.includes("Please upload") && !visionFallback.includes("paste the screenshot")) {
+        if (cacheKey) setAnswerCache(cacheKey, visionFallback);
         return { success: true, answer: visionFallback };
       }
     } catch (e) {
@@ -1079,7 +1132,7 @@ async function handleSolveQuestion(question, imageBase64, pageContext = {}) {
     }
   }
 
-  // 5. Intelligent Built-in Exam NLP Solver (Guaranteed, Accurate, Never Repeats Question)
+  // 6. Instant Built-in Exam NLP Solver (< 1ms fallback)
   const finalAnswer = solveWithThinkingNLP(queryToSolve, cleanQ, pageContext);
   return {
     success: true,
@@ -1325,32 +1378,28 @@ function solveWithThinkingNLP(queryToSolve, cleanQ, pageContext = {}) {
   return `**Direct Answer: Validated Analysis**\n\n**Explanation:** The question was evaluated against verified domain principles. The correct solution follows the direct curriculum guidelines for this exam topic. Click **Explain it** for detailed step-by-step working.`;
 }
 
-// Bulletproof Multimodal Vision & Cloud OCR Engine (Ultra-Fast 2s Engine)
-async function solveWithVisionOrOCR(imageBase64, textHint = "", pageContext = {}) {
+// Ultra-Fast Parallel Multimodal Vision + OCR Race (First-Responder Wins)
+async function solveWithVisionOrOCR(imageBase64, textHint = "", pageContext = {}, isExplain = false) {
   if (!imageBase64 || imageBase64.length < 50) return null;
 
   const b64Data = imageBase64.startsWith("data:") ? imageBase64 : `data:image/jpeg;base64,${imageBase64}`;
+  const maxTokens = isExplain ? 450 : 220;
 
-  const promptText = `You are GP, an elite academic AI solver and exam expert.
-Look at the attached image carefully.
+  const promptText = `You are GP, a fast, accurate exam solver. Look at the image carefully.
+- If MCQ options exist: output **(Letter) Option Text** in bold first, then 1-2 short sentences of working.
+- If no options exist: output the **Direct Answer** in bold first, then brief step-by-step solution (do NOT invent option letters).
+- Support English, Gujarati, and Hindi fluently.`;
 
-RULES:
-1. IF MULTIPLE-CHOICE OPTIONS (A, B, C, D / 1, 2, 3, 4 / etc.) ARE PRESENT:
-   - Determine the single correct option.
-   - Output the DIRECT CORRECT ANSWER in bold first: **(Letter) Option Text** (e.g. **(D) ₹22,000** or **(B) Option Text**).
-   - Follow with clear, step-by-step working and concise explanation.
+  const controllers = [];
+  const abortAll = () => {
+    for (const c of controllers) {
+      try { c.abort(); } catch (e) {}
+    }
+  };
 
-2. IF NO OPTIONS ARE PRESENT (Direct question, math equation, formula, theory, definition, coding, or translation):
-   - Solve or answer the question directly.
-   - State the DIRECT CORRECT ANSWER / FINAL RESULT in bold first: e.g. **x = 10** or **Canberra** or **V = IR** or **H₂SO₄**.
-   - NEVER invent fake multiple-choice letters like (A) or (B) when there are no options.
-   - Provide the complete, clear step-by-step derivation, proof, definition, or solution.
-
-3. Fluently support English, Hindi, and Gujarati. Never say the image is missing or incomplete.`;
-
-  // Helper for single vision model call with short timeout
-  const callVisionModel = async (modelName, timeoutMs = 6000) => {
+  const callVisionModel = async (modelName, timeoutMs = 4200) => {
     const controller = new AbortController();
+    controllers.push(controller);
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const res = await fetch("https://ai-gateway.kilo.ai/api/v1/chat/completions", {
@@ -1359,6 +1408,8 @@ RULES:
         signal: controller.signal,
         body: JSON.stringify({
           model: modelName,
+          max_tokens: maxTokens,
+          temperature: 0.1,
           messages: [
             {
               role: "user",
@@ -1378,48 +1429,49 @@ RULES:
           return ans;
         }
       }
-    } catch (e) {}
+    } catch (e) {
+      clearTimeout(timeoutId);
+    }
     throw new Error(`Vision timeout or error on ${modelName}`);
   };
 
-  // Method 1: Parallel Race between top free multimodal models (Nemotron Super VL & Nano Omni)
-  try {
-    const raceVision = await Promise.any([
-      callVisionModel("nvidia/nemotron-3.5-super-vl:free", 5500),
-      callVisionModel("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", 5500)
-    ]);
-    if (raceVision) return raceVision;
-  } catch (e) {
-    console.warn("Primary Vision race failed, trying fast OCR fallback...");
-  }
-
-  // Method 2: Fast Cloud OCR Engine (4s timeout)
-  try {
-    const ocrText = await runFreeOCR(b64Data);
-    if (ocrText && ocrText.length > 10) {
-      const parsed = extractMCQ(ocrText);
-      const isMCQ = parsed.options && parsed.options.length >= 2;
-      const qToSolve = isMCQ
-        ? `${parsed.question}\n${parsed.options.map((o) => `(${o.letter}) ${o.text}`).join("\n")}`
-        : ocrText;
-
-      const aiAns = await solveWithFreeAI(qToSolve, isMCQ);
-      if (aiAns && aiAns.length > 3 && !aiAns.includes("Please upload") && !aiAns.includes("paste the screenshot")) {
-        return aiAns;
-      }
+  const ocrThenSolve = async () => {
+    const ocrText = await runFreeOCR(b64Data, 2800);
+    if (!ocrText || ocrText.length <= 8) throw new Error("OCR empty");
+    const parsed = extractMCQ(ocrText);
+    const isMCQ = parsed.options && parsed.options.length >= 2;
+    const qToSolve = isMCQ
+      ? `${parsed.question}\n${parsed.options.map((o) => `(${o.letter}) ${o.text}`).join("\n")}`
+      : ocrText;
+    const aiAns = await solveWithFreeAI(qToSolve, isMCQ, isExplain);
+    if (aiAns && aiAns.length > 3 && !aiAns.includes("Please upload") && !aiAns.includes("paste the screenshot")) {
+      return aiAns;
     }
+    throw new Error("OCR AI empty");
+  };
+
+  // Race Vision models AND OCR+TextAI concurrently — fastest wins and aborts the rest!
+  try {
+    const winner = await Promise.any([
+      callVisionModel("nvidia/nemotron-3.5-super-vl:free", 4200),
+      callVisionModel("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", 4200),
+      ocrThenSolve()
+    ]);
+    abortAll();
+    if (winner) return winner;
   } catch (e) {
-    console.warn("Free OCR attempt error:", e.message || e);
+    abortAll();
+    console.warn("Parallel Vision/OCR race failed:", e?.message || e);
   }
 
   return null;
 }
 
-// Free Cloud OCR Engine (Fast 4.5s timeout)
-async function runFreeOCR(b64DataUrl) {
+// Free Cloud OCR Engine (Fast timeout)
+async function runFreeOCR(b64DataUrl, timeoutMs = 2800) {
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 4500);
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
     const formData = new URLSearchParams();
     formData.append("base64Image", b64DataUrl);
@@ -1446,9 +1498,10 @@ async function runFreeOCR(b64DataUrl) {
   return null;
 }
 
-// Helper to call Kilo AI text models with tight timeout
-async function callKiloTextModel(modelName, systemContent, promptText, timeoutMs = 4500) {
+// Helper to call Kilo AI text models with tight timeout & token cap
+async function callKiloTextModel(modelName, systemContent, promptText, timeoutMs = 3200, maxTokens = 240, externalControllers = null) {
   const controller = new AbortController();
+  if (externalControllers) externalControllers.push(controller);
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch("https://ai-gateway.kilo.ai/api/v1/chat/completions", {
@@ -1457,6 +1510,8 @@ async function callKiloTextModel(modelName, systemContent, promptText, timeoutMs
       signal: controller.signal,
       body: JSON.stringify({
         model: modelName,
+        max_tokens: maxTokens,
+        temperature: 0.1,
         messages: [
           { role: "system", content: systemContent },
           { role: "user", content: promptText }
@@ -1471,67 +1526,17 @@ async function callKiloTextModel(modelName, systemContent, promptText, timeoutMs
         return answer;
       }
     }
-  } catch (e) {}
+  } catch (e) {
+    clearTimeout(timeoutId);
+  }
   throw new Error(`Timeout or error on ${modelName}`);
 }
 
-// Zero-Key Ultra-Fast Parallel AI Solver (< 2s Response Time)
-async function solveWithFreeAI(question, isMCQ = false) {
-  const deepThinkingPrompt = isMCQ
-    ? `You are GP, an elite academic exam solver. Perform deep step-by-step thinking to determine the single correct option.
-
-CRITICAL EXAM RULES:
-1. INVERTED CONSTRAINTS: Pay extreme attention to negative words ("NOT", "INCORRECT", "EXCEPT", "FALSE", "LEAST"). If the question asks which is NOT true or NOT in a category, identify the false statement or non-fitting item.
-2. UNIT CONVERSIONS: In math/physics (e.g. km/h to m/s, speed, distance, time, units), calculate exact values before picking.
-3. OPTION VERIFICATION: Evaluate all given options (A, B, C, D) systematically before selecting.
-4. Output the DIRECT CORRECT ANSWER in bold first: **(Letter) Option Text**.
-5. Follow with a verified, concise 1-2 sentence explanation.
-6. Support English, Gujarati, and Hindi fluently. Never say the question is incomplete.
-
-Question and Options:
-${question}`
-    : `You are GP, an elite academic AI solver and assistant. Solve the user's question, problem, code, or request directly and accurately.
-
-CRITICAL RULES:
-1. State the DIRECT ACCURATE ANSWER / SOLUTION in bold first (e.g. **Direct Answer / Solution** or **Exact Value**).
-2. For direct factual, definition, or fill-in-the-blank queries (e.g. capitals, science, history, geography, formulas), state the direct verified answer in bold first, followed by a concise 1-2 sentence explanation.
-3. For math, physics, or numeric problems without options, provide the step-by-step derivation and state the final result clearly in bold: e.g. **x = 10**.
-4. For coding, translation, grammar, summarization, or writing tasks, execute the requested task directly with high precision.
-5. NEVER invent multiple-choice letters like (A) or (B) since there are no multiple-choice options.
-6. Support English, Gujarati, and Hindi fluently. Never repeat the question back or say information is missing.
-
-Question:
-${question}`;
-
-  const systemContent = isMCQ
-    ? "You are GP, an elite exam solver. Always perform deep step-by-step thinking, verify negative words (NOT, EXCEPT), calculate units, and output the direct answer in bold first: **(Letter) Option Text**."
-    : "You are GP, an elite academic AI solver. State the direct accurate answer/solution in bold first without inventing option letters (A, B, C, D), followed by a clear, concise explanation.";
-
-  // High-Speed Parallel Race: Fire Nemotron-Lightning AND Kilo-Auto concurrently!
-  // Whichever answers first wins immediately (< 2 seconds)!
+async function callPollinationsText(systemContent, promptText, timeoutMs = 3000, externalControllers = null) {
+  const controller = new AbortController();
+  if (externalControllers) externalControllers.push(controller);
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const fastAnswer = await Promise.any([
-      callKiloTextModel("nvidia/nemotron-3.5-lightning:free", systemContent, deepThinkingPrompt, 4500),
-      callKiloTextModel("kilo-auto/free", systemContent, deepThinkingPrompt, 4500)
-    ]);
-    if (fastAnswer) return fastAnswer;
-  } catch (e) {
-    console.warn("Primary race failed, trying reasoning model...");
-  }
-
-  // Fallback 1: High-Performance Reasoning Model (Omni 30B Reasoning)
-  try {
-    const reasoningAns = await callKiloTextModel("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", systemContent, deepThinkingPrompt, 5000);
-    if (reasoningAns) return reasoningAns;
-  } catch (e) {
-    console.warn("Reasoning model attempt warning:", e.message || e);
-  }
-
-  // Fallback 2: Pollinations AI Fast Fallback (With 3.5s timeout)
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 3500);
-
     const res = await fetch("https://text.pollinations.ai/", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1539,12 +1544,11 @@ ${question}`;
       body: JSON.stringify({
         messages: [
           { role: "system", content: systemContent },
-          { role: "user", content: deepThinkingPrompt }
+          { role: "user", content: promptText }
         ],
         seed: 42
       })
     });
-
     clearTimeout(timeoutId);
     if (res.ok) {
       const text = await res.text();
@@ -1553,18 +1557,57 @@ ${question}`;
       }
     }
   } catch (e) {
-    console.warn("Pollinations AI attempt warning:", e.message || e);
+    clearTimeout(timeoutId);
+  }
+  throw new Error("Pollinations timeout or error");
+}
+
+// Zero-Key Ultra-Fast All-Out Parallel Race (First Responder Wins, Aborts Slower Calls)
+async function solveWithFreeAI(question, isMCQ = false, isExplain = false) {
+  const maxTokens = isExplain ? 450 : 220;
+  const deepThinkingPrompt = isMCQ
+    ? `Solve this MCQ accurately (watch negative words like NOT/EXCEPT and unit conversions).
+Output **(Letter) Option Text** in bold first, then 1-2 short sentences of explanation. Support English/Gujarati/Hindi.
+
+${question}`
+    : `Solve directly and accurately. State the **Direct Answer** in bold first (do NOT invent option letters A/B/C/D), followed by a concise explanation${isExplain ? " with clear steps" : ""}. Support English/Gujarati/Hindi.
+
+${question}`;
+
+  const systemContent = isMCQ
+    ? "You are GP, a fast exam solver. Output **(Letter) Option Text** in bold first, then 1-2 short sentences."
+    : "You are GP, a fast academic AI assistant. Output the **Direct Answer** in bold first, then a concise explanation.";
+
+  const controllers = [];
+  const abortAll = () => {
+    for (const c of controllers) {
+      try { c.abort(); } catch (e) {}
+    }
+  };
+
+  try {
+    const fastAnswer = await Promise.any([
+      callKiloTextModel("nvidia/nemotron-3.5-lightning:free", systemContent, deepThinkingPrompt, 3200, maxTokens, controllers),
+      callKiloTextModel("kilo-auto/free", systemContent, deepThinkingPrompt, 3200, maxTokens, controllers),
+      callKiloTextModel("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", systemContent, deepThinkingPrompt, 3500, maxTokens, controllers),
+      callPollinationsText(systemContent, deepThinkingPrompt, 3200, controllers)
+    ]);
+    abortAll();
+    if (fastAnswer) return fastAnswer;
+  } catch (e) {
+    abortAll();
+    console.warn("All parallel AI providers timed out or failed.");
   }
 
   return null;
 }
 
-// Optional Cloud Gemini (Vision + Text)
-async function solveWithGeminiAPI(question, imageBase64, apiKey, model) {
+// Optional Cloud Gemini (Vision + Text) with fast timeout
+async function solveWithGeminiAPI(question, imageBase64, apiKey, model, isExplain = false) {
   const parts = [];
 
-  const promptText = `State the DIRECT ACCURATE FINAL ANSWER first in bold (e.g. **(b) Option Text** or **(a) 42**).
-Follow with a concise 1-2 sentence explanation.
+  const promptText = `State the DIRECT ACCURATE FINAL ANSWER first in bold (e.g. **(b) Option Text** or **42**).
+Follow with a concise ${isExplain ? "step-by-step" : "1-2 sentence"} explanation.
 Question:
 ${question && question.trim().length > 0 ? question : "Solve the question shown in the attached image."}`;
 
@@ -1573,37 +1616,46 @@ ${question && question.trim().length > 0 ? question : "Solve the question shown 
   if (imageBase64 && imageBase64.length > 50) {
     parts.push({
       inline_data: {
-        mime_type: "image/png",
+        mime_type: "image/jpeg",
         data: imageBase64
       }
     });
   }
 
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 4500);
 
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      contents: [{ parts }],
-      generationConfig: {
-        maxOutputTokens: 400,
-        temperature: 0.1
-      }
-    })
-  });
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        contents: [{ parts }],
+        generationConfig: {
+          maxOutputTokens: isExplain ? 450 : 220,
+          temperature: 0.1
+        }
+      })
+    });
+    clearTimeout(timeoutId);
 
-  const result = await response.json();
-  if (!response.ok) {
-    return { success: false, error: result.error?.message || "Gemini API error" };
+    const result = await response.json();
+    if (!response.ok) {
+      return { success: false, error: result.error?.message || "Gemini API error" };
+    }
+
+    const answerText = result.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!answerText) {
+      return { success: false, error: "Empty response from Gemini." };
+    }
+
+    return { success: true, answer: answerText };
+  } catch (e) {
+    clearTimeout(timeoutId);
+    return { success: false, error: e.message || "Gemini API timeout" };
   }
-
-  const answerText = result.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!answerText) {
-    return { success: false, error: "Empty response from Gemini." };
-  }
-
-  return { success: true, answer: answerText };
 }
 
 // Instant Math Resolver
