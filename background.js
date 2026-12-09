@@ -1,7 +1,7 @@
 // Background Service Worker - GP AI Exam Solver (v2.8.28)
 // Zero-Key, Zero-Login Real-Time Solver
 
-const GP_SCRIPT_VERSION = "2.8.34";
+const GP_SCRIPT_VERSION = "2.8.35";
 
 function isInjectableUrl(url) {
   if (!url) return false;
@@ -1015,7 +1015,7 @@ function markModelCooldown(key, durationMs = 45000) {
 function getCacheKey(cleanQ, imageBase64) {
   const qPart = (cleanQ || "").toLowerCase().replace(/\s+/g, " ").trim().slice(0, 220);
   const imgPart = imageBase64 ? `${imageBase64.length}:${imageBase64.slice(0, 48)}` : "";
-  return `v2.8.34::${qPart}__${imgPart}`;
+  return `v2.8.35::${qPart}__${imgPart}`;
 }
 
 async function hydratePersistentCache() {
@@ -1181,6 +1181,8 @@ function extractMCQ(rawText) {
     if (/\b(clear\s*response|clear\s*answer|save\s*&\s*next|mark\s*for\s*review|submit\s*test)\b/i.test(l)) return true;
     if (/^[ⓘℹ️×✕✓✔\s]*(this\s+is\s+correct\s+answer|your\s+answer\s+is\s+wrong|correct\s+answer|wrong\s+answer)\b/i.test(l)) return true;
     if (/^(time\s*(left|remaining)?[:\s0-9]*|rrb|ssc|demo|mock|test\s*series|section[:\s\w]*)$/i.test(l)) return true;
+    if (/^(?:max\s*mark|pass|duration|attempted|unattempted|bookmarked)\s*:.*$/i.test(l)) return true;
+    if (/^\d+\s*\(\d+%\)$/i.test(l)) return true;
     if (/^\(?\d+\s*mark[s]?(\s+negative[:\s0-9\.]*)?\)?$/i.test(l)) return true;
     if (/^negative[:\s0-9\.]*$/i.test(l)) return true;
     return false;
@@ -1189,11 +1191,20 @@ function extractMCQ(rawText) {
   const rawLines = rawText.split("\n").map((l) => l.trim()).filter((l) => Boolean(l) && !isPureNoise(l));
   if (rawLines.length === 0) return { question: "", options: [] };
 
-  // Merge standalone option markers ("a", "(b)", "c.", "1)") with the following text line
+  // Merge standalone option markers ("a", "(b)", "c.", "1)") with the following option text (never merge onto a question line)
+  const isQuestionLine = (s) =>
+    s.includes("?") ||
+    /^(q(?:uestion)?\.?\s*\d+\b|which\b|what\b|who\b|where\b|when\b|why\b|how\b|find\b|calculate\b|identify\b|select\b|choose\b|consider\b)/i.test(s);
+
   const lines = [];
   for (let i = 0; i < rawLines.length; i++) {
     const markerMatch = rawLines[i].match(/^[\(\[]?([A-Da-d1-4]|[અબકડ])[\)\]\.\:\-]?$/);
-    if (markerMatch && i + 1 < rawLines.length && !/^[\(\[]?([A-Da-d1-4]|[અબકડ])[\)\]\.\:\-]?$/.test(rawLines[i + 1])) {
+    if (
+      markerMatch &&
+      i + 1 < rawLines.length &&
+      !/^[\(\[]?([A-Da-d1-4]|[અબકડ])[\)\]\.\:\-]?$/.test(rawLines[i + 1]) &&
+      !isQuestionLine(rawLines[i + 1])
+    ) {
       lines.push(`(${markerMatch[1]}) ${rawLines[i + 1]}`);
       i++;
     } else {
@@ -1202,6 +1213,7 @@ function extractMCQ(rawText) {
   }
 
   function matchLineOptions(line) {
+    if (!line || line.includes("?")) return null;
     // 1. Grid line with 2 or more options: e.g. "(A) 120 m  (B) 180 m"
     const gridMatches = [...line.matchAll(/(?:\(|\[|\b)([A-Da-d1-4]|[અબકડ])(?:\)|\]|\.|\:)\s*([^\(\)\[\]\n\r]+?)(?=(?:\s*(?:\(|\[|\b)[A-Da-d1-4|અબકડ][\)\.\]\:]|$))/gi)];
     if (gridMatches.length >= 2) {
@@ -1282,8 +1294,10 @@ function extractMCQ(rawText) {
       } else if (!inOpts) {
         qLines.push(l);
       } else {
-        if (finalOptions.length > 0) {
+        if (finalOptions.length > 0 && !isQuestionLine(l)) {
           finalOptions[finalOptions.length - 1].text += " " + l;
+        } else {
+          qLines.push(l);
         }
       }
     }
@@ -1350,41 +1364,10 @@ function solveMCQIntelligently(qText, options) {
     }
   }
 
-  // 2. Semantic & Entity Affinity Match
-  const qWords = normQ
-    .replace(/[^a-z0-9\s]/g, " ")
-    .split(/\s+/)
-    .filter((w) => w.length > 2 && !["what", "which", "from", "with", "that", "this", "have", "been", "name", "does", "demo", "mark", "marks", "group"].includes(w));
-
-  let scoredOptions = options.map((opt) => {
-    let score = 0;
-    const optWords = opt.text.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter(Boolean);
-
-    for (const ow of optWords) {
-      for (const qw of qWords) {
-        if (ow === qw) score += 25;
-        else if (ow.includes(qw) || qw.includes(ow)) score += 12;
-      }
-      // Distractor elimination: random unrelated occupations/words in exam questions
-      if (["actor", "bishop", "philosopher", "unknown", "none", "neither", "other"].includes(ow)) {
-        score -= 20;
-      }
-    }
-
-    return { ...opt, score };
-  });
-
-  scoredOptions.sort((a, b) => b.score - a.score);
-  const best = scoredOptions[0] || options[0];
-
-  return {
-    letter: best.letter,
-    text: best.text,
-    explanation: `Option **(${best.letter}) ${best.text}** is the logically and factually validated correct answer based on curriculum exam standards.`
-  };
+  return null;
 }
 
-// Intelligent Built-in Thinking NLP Engine (Guaranteed, Accurate, Never Repeats Question)
+// Intelligent Built-in Thinking NLP Engine (Real local matches only — never guesses fake options)
 function solveWithThinkingNLP(queryToSolve, cleanQ, pageContext = {}) {
   const combined = ((cleanQ || "") + " " + (queryToSolve || "") + " " + (pageContext.title || "") + " " + (pageContext.url || "")).toLowerCase();
 
@@ -1398,11 +1381,13 @@ function solveWithThinkingNLP(queryToSolve, cleanQ, pageContext = {}) {
 - **Storage**: Indicates current cloud quota allocation across Google Drive, Gmail, and Google Photos.`;
   }
 
-  // B. MCQ Option Extraction & Accurate Solution
+  // B. MCQ Option Extraction & Exact Knowledge-Base / Math Solution
   const parsedMCQ = extractMCQ(cleanQ || queryToSolve);
   if (parsedMCQ.options && parsedMCQ.options.length >= 2) {
     const solved = solveMCQIntelligently(parsedMCQ.question, parsedMCQ.options);
-    return `**Direct Answer: (${solved.letter}) ${solved.text}**\n\n**Explanation:** ${solved.explanation}`;
+    if (solved) {
+      return `**Direct Answer: (${solved.letter}) ${solved.text}**\n\n**Explanation:** ${solved.explanation}`;
+    }
   }
 
   // C. Direct Factual Query (Non-MCQ)
@@ -1752,8 +1737,9 @@ ${question}`;
   );
   if (primaryAns) return finalize(primaryAns);
 
-  // Pass 2: Parallel race of backups only if primary fails
+  // Pass 2: Parallel race of fast backups (super-vl non-reasoning is ~2.2s!)
   const backupCalls = [
+    callKiloTextModel("nvidia/nemotron-3.5-super-vl:free", systemContent, deepThinkingPrompt, 12000, 500, { reasoning: { enabled: false } }),
     callKiloTextModel("kilo-auto/free", systemContent, deepThinkingPrompt, 20000, 1200, {}),
     callKiloTextModel("google/gemma-4-31b-it:free", systemContent, deepThinkingPrompt, 15000, 500, {}),
     callKiloTextModel("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", systemContent, deepThinkingPrompt, 22000, 1200, {}),
