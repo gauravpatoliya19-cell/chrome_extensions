@@ -1,7 +1,7 @@
 // Background Service Worker - GP AI Exam Solver (v2.8.28)
 // Zero-Key, Zero-Login Real-Time Solver
 
-const GP_SCRIPT_VERSION = "2.8.29";
+const GP_SCRIPT_VERSION = "2.8.30";
 
 function isInjectableUrl(url) {
   if (!url) return false;

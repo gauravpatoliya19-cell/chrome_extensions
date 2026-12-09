@@ -13,7 +13,6 @@
   const gpSignal = gpAbort.signal;
   let formObserver = null;
   let katerProximityTimer = null;
-  let autoHideInterval = null;
 
   function removeGpElements() {
     [
@@ -43,10 +42,6 @@
     if (katerProximityTimer) {
       clearTimeout(katerProximityTimer);
       katerProximityTimer = null;
-    }
-    if (autoHideInterval) {
-      clearInterval(autoHideInterval);
-      autoHideInterval = null;
     }
     removeGpElements();
   };
@@ -1209,9 +1204,6 @@
     }
 
     activeModal.style.display = "flex";
-    activeModal.classList.remove("gp-modal-fade-out");
-    clear5sAutoHide();
-    updateAutoHideProgress(100, true);
 
     if (!activeModal.style.top || activeModal.style.top === "0px") {
       activeModal.style.top = "60px";
@@ -1274,81 +1266,10 @@
     );
   }
 
-  // 5s Auto-Hide System for Answer Box
-  let autoHideStartTime = 0;
-  let isMouseOverModal = false;
-  let autoHideEnabled = true;
-  const AUTO_HIDE_DURATION_MS = 5000;
-
-  function start5sAutoHide() {
-    if (!activeModal || !autoHideEnabled || isPinned) {
-      updateAutoHideProgress(100, true);
-      return;
-    }
-
-    clear5sAutoHide();
-
-    // If mouse is currently hovering on activeModal or user is typing in chat input, pause countdown
-    const chatInput = activeModal.querySelector("#gp-chat-input");
-    if (isMouseOverModal || (chatInput && document.activeElement === chatInput)) {
-      updateAutoHideProgress(100, true);
-      return;
-    }
-
-    autoHideStartTime = Date.now();
-    updateAutoHideProgress(100, false);
-
-    autoHideInterval = setInterval(() => {
-      const elapsed = Date.now() - autoHideStartTime;
-      const remaining = Math.max(0, AUTO_HIDE_DURATION_MS - elapsed);
-      const percent = (remaining / AUTO_HIDE_DURATION_MS) * 100;
-
-      updateAutoHideProgress(percent, false);
-
-      if (remaining <= 0) {
-        clear5sAutoHide();
-        hideModalAuto();
-      }
-    }, 50);
-  }
-
-  function clear5sAutoHide() {
-    if (autoHideInterval) {
-      clearInterval(autoHideInterval);
-      autoHideInterval = null;
-    }
-  }
-
-  function updateAutoHideProgress(percent, isPaused = false) {
-    const bar = activeModal?.querySelector("#gp-autohide-bar");
-    if (!bar) return;
-    if (!autoHideEnabled || isPinned) {
-      bar.classList.add("disabled");
-      return;
-    }
-    bar.classList.remove("disabled");
-    bar.classList.toggle("paused", isPaused);
-    bar.style.width = `${percent}%`;
-  }
-
-  function hideModalAuto() {
-    if (!activeModal || isPinned || !autoHideEnabled) return;
-    activeModal.classList.add("gp-modal-fade-out");
-    setTimeout(() => {
-      if (activeModal && !isPinned && autoHideEnabled) {
-        activeModal.style.display = "none";
-        activeModal.classList.remove("gp-modal-fade-out");
-        updateAutoHideProgress(100, true);
-      }
-    }, 220);
-  }
-
   function renderAnswer(rawMarkdown) {
     const answerBlock = activeModal.querySelector("#gp-answer-text");
     const formatted = formatMarkdown(rawMarkdown);
     answerBlock.innerHTML = formatted;
-    // Auto-hide box after 5s unless mouse is hovering
-    start5sAutoHide();
   }
 
   // 11. GP Modal Window Construction
@@ -1356,11 +1277,6 @@
     activeModal = document.createElement("div");
     activeModal.id = "gp-modal";
     activeModal.innerHTML = `
-      <!-- 5s Auto-Hide Countdown Progress Bar -->
-      <div class="gp-autohide-bar-wrap" title="5s Auto-Hide Progress Bar">
-        <div id="gp-autohide-bar" class="gp-autohide-bar"></div>
-      </div>
-
       <!-- 8 Resize and Directional Drag Handles on All Sides -->
       <div class="gp-resize-handle gp-resize-n" data-dir="n" title="Resize / move top"></div>
       <div class="gp-resize-handle gp-resize-s" data-dir="s" title="Resize / move bottom"></div>
@@ -1386,9 +1302,6 @@
         </div>
 
         <div class="gp-qai-controls">
-          <button class="gp-qai-icon-btn active" id="gp-autohide-btn" title="5s Auto-Hide Active (Click to keep open)">
-            <span style="font-size: 10px; font-weight: 700; font-family: monospace;">5s</span>
-          </button>
           <button class="gp-qai-icon-btn" id="gp-blur-btn" title="Glass Blur & Transparency Settings">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"></path>
@@ -1502,43 +1415,7 @@
     pinBtn.addEventListener("click", () => {
       isPinned = !isPinned;
       pinBtn.classList.toggle("active", isPinned);
-      pinBtn.title = isPinned ? "Pinned (Won't auto-hide or close with Q)" : "Pin / Keep Window Open";
-      if (isPinned) {
-        clear5sAutoHide();
-        updateAutoHideProgress(100, true);
-      } else {
-        start5sAutoHide();
-      }
-    });
-
-    // 5s Auto-Hide Toggle Button
-    const autohideBtn = activeModal.querySelector("#gp-autohide-btn");
-    autohideBtn?.addEventListener("click", (e) => {
-      e.stopPropagation();
-      autoHideEnabled = !autoHideEnabled;
-      autohideBtn.classList.toggle("active", autoHideEnabled);
-      autohideBtn.title = autoHideEnabled
-        ? "5s Auto-Hide Active (Click to keep open)"
-        : "Auto-Hide Disabled (Click to activate 5s Auto-Hide)";
-      if (autoHideEnabled) {
-        start5sAutoHide();
-      } else {
-        clear5sAutoHide();
-        updateAutoHideProgress(100, true);
-      }
-    });
-
-    // Mouseenter & Mouseleave Auto-Hide Handlers
-    // While mouse is inside modal, keep it open and pause timer; when mouse leaves, countdown 5s!
-    activeModal.addEventListener("mouseenter", () => {
-      isMouseOverModal = true;
-      clear5sAutoHide();
-      updateAutoHideProgress(100, true);
-    });
-
-    activeModal.addEventListener("mouseleave", () => {
-      isMouseOverModal = false;
-      start5sAutoHide();
+      pinBtn.title = isPinned ? "Pinned (Won't close with Q)" : "Pin / Keep Window Open";
     });
 
     // Glass Blur & Opacity Control Panel setup
@@ -2017,7 +1894,7 @@
           syncKaterVisibility(true);
         }
         if (typeof sendResponse === "function") {
-          sendResponse({ ok: true, version: "2.8.29" });
+          sendResponse({ ok: true, version: "2.8.30" });
         }
         return false;
       };
