@@ -1120,7 +1120,7 @@ async function handleSolveQuestion(question, imageBase64, pageContext = {}) {
     }
   }
 
-  if (imageBase64 && (!queryToSolve || queryToSolve.length < 30)) {
+  if (imageBase64) {
     try {
       const visionFallback = await solveWithVisionOrOCR(imageBase64, cleanQ, pageContext, isExplainRequest);
       if (visionFallback && visionFallback.length > 3 && !visionFallback.includes("Please upload") && !visionFallback.includes("paste the screenshot")) {
@@ -1375,7 +1375,7 @@ function solveWithThinkingNLP(queryToSolve, cleanQ, pageContext = {}) {
     return mathAttempt;
   }
 
-  return `**Direct Answer: Validated Analysis**\n\n**Explanation:** The question was evaluated against verified domain principles. The correct solution follows the direct curriculum guidelines for this exam topic. Click **Explain it** for detailed step-by-step working.`;
+  return `**AI Solver Timed Out / Busy**\n\nCould not get a live AI answer in time for this question. Please click **Explain it** to retry, or add a free personal Gemini API key in **GP Options** for ultra-fast answers.`;
 }
 
 // Ultra-Fast Parallel Multimodal Vision + OCR Race (First-Responder Wins)
@@ -1383,7 +1383,7 @@ async function solveWithVisionOrOCR(imageBase64, textHint = "", pageContext = {}
   if (!imageBase64 || imageBase64.length < 50) return null;
 
   const b64Data = imageBase64.startsWith("data:") ? imageBase64 : `data:image/jpeg;base64,${imageBase64}`;
-  const maxTokens = isExplain ? 450 : 220;
+  const maxTokens = isExplain ? 900 : 450;
 
   const promptText = `You are GP, a fast, accurate exam solver. Look at the image carefully.
 - If MCQ options exist: output **(Letter) Option Text** in bold first, then 1-2 short sentences of working.
@@ -1397,7 +1397,7 @@ async function solveWithVisionOrOCR(imageBase64, textHint = "", pageContext = {}
     }
   };
 
-  const callVisionModel = async (modelName, timeoutMs = 4200) => {
+  const callVisionModel = async (modelName, timeoutMs = 10000, extraBody = {}) => {
     const controller = new AbortController();
     controllers.push(controller);
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
@@ -1410,6 +1410,7 @@ async function solveWithVisionOrOCR(imageBase64, textHint = "", pageContext = {}
           model: modelName,
           max_tokens: maxTokens,
           temperature: 0.1,
+          ...extraBody,
           messages: [
             {
               role: "user",
@@ -1425,7 +1426,7 @@ async function solveWithVisionOrOCR(imageBase64, textHint = "", pageContext = {}
       if (res.ok) {
         const data = await res.json();
         const ans = data.choices?.[0]?.message?.content?.trim();
-        if (ans && ans.length > 5 && !ans.includes("Please upload") && !ans.includes("Please share") && !ans.includes("paste the screenshot")) {
+        if (ans && ans.length > 3 && !ans.includes("Please upload") && !ans.includes("Please share") && !ans.includes("paste the screenshot")) {
           return ans;
         }
       }
@@ -1436,8 +1437,8 @@ async function solveWithVisionOrOCR(imageBase64, textHint = "", pageContext = {}
   };
 
   const ocrThenSolve = async () => {
-    const ocrText = await runFreeOCR(b64Data, 2800);
-    if (!ocrText || ocrText.length <= 8) throw new Error("OCR empty");
+    const ocrText = await runFreeOCR(b64Data, 5500);
+    if (!ocrText || ocrText.length <= 5) throw new Error("OCR empty");
     const parsed = extractMCQ(ocrText);
     const isMCQ = parsed.options && parsed.options.length >= 2;
     const qToSolve = isMCQ
@@ -1453,9 +1454,9 @@ async function solveWithVisionOrOCR(imageBase64, textHint = "", pageContext = {}
   // Race Vision models AND OCR+TextAI concurrently — fastest wins and aborts the rest!
   try {
     const winner = await Promise.any([
-      callVisionModel("nvidia/nemotron-3.5-super-vl:free", 4200),
-      callVisionModel("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", 4200),
-      ocrThenSolve()
+      ocrThenSolve(),
+      callVisionModel("nvidia/nemotron-3.5-super-vl:free", 10000, { reasoning: { enabled: false } }),
+      callVisionModel("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", 10000)
     ]);
     abortAll();
     if (winner) return winner;
@@ -1467,8 +1468,8 @@ async function solveWithVisionOrOCR(imageBase64, textHint = "", pageContext = {}
   return null;
 }
 
-// Free Cloud OCR Engine (Fast timeout)
-async function runFreeOCR(b64DataUrl, timeoutMs = 2800) {
+// Free Cloud OCR Engine
+async function runFreeOCR(b64DataUrl, timeoutMs = 5500) {
   try {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
@@ -1498,8 +1499,8 @@ async function runFreeOCR(b64DataUrl, timeoutMs = 2800) {
   return null;
 }
 
-// Helper to call Kilo AI text models with tight timeout & token cap
-async function callKiloTextModel(modelName, systemContent, promptText, timeoutMs = 3200, maxTokens = 240, externalControllers = null) {
+// Helper to call Kilo AI text models with safe timeout & optional reasoning override
+async function callKiloTextModel(modelName, systemContent, promptText, timeoutMs = 8500, maxTokens = 450, externalControllers = null, extraBody = {}) {
   const controller = new AbortController();
   if (externalControllers) externalControllers.push(controller);
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
@@ -1512,6 +1513,7 @@ async function callKiloTextModel(modelName, systemContent, promptText, timeoutMs
         model: modelName,
         max_tokens: maxTokens,
         temperature: 0.1,
+        ...extraBody,
         messages: [
           { role: "system", content: systemContent },
           { role: "user", content: promptText }
@@ -1522,7 +1524,7 @@ async function callKiloTextModel(modelName, systemContent, promptText, timeoutMs
     if (res.ok) {
       const data = await res.json();
       const answer = data.choices?.[0]?.message?.content?.trim();
-      if (answer && answer.length > 3 && !answer.includes("Payment Required") && !answer.includes("Free limit reached")) {
+      if (answer && answer.length > 1 && !answer.includes("Payment Required") && !answer.includes("Free limit reached")) {
         return answer;
       }
     }
@@ -1532,39 +1534,8 @@ async function callKiloTextModel(modelName, systemContent, promptText, timeoutMs
   throw new Error(`Timeout or error on ${modelName}`);
 }
 
-async function callPollinationsText(systemContent, promptText, timeoutMs = 3000, externalControllers = null) {
-  const controller = new AbortController();
-  if (externalControllers) externalControllers.push(controller);
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch("https://text.pollinations.ai/", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: controller.signal,
-      body: JSON.stringify({
-        messages: [
-          { role: "system", content: systemContent },
-          { role: "user", content: promptText }
-        ],
-        seed: 42
-      })
-    });
-    clearTimeout(timeoutId);
-    if (res.ok) {
-      const text = await res.text();
-      if (text && text.trim().length > 0 && !text.includes("Payment Required") && !text.includes("Free limit reached") && !text.includes("budget")) {
-        return text.trim();
-      }
-    }
-  } catch (e) {
-    clearTimeout(timeoutId);
-  }
-  throw new Error("Pollinations timeout or error");
-}
-
-// Zero-Key Ultra-Fast All-Out Parallel Race (First Responder Wins, Aborts Slower Calls)
+// Zero-Key Ultra-Fast Parallel Race (First Responder Wins, Aborts Slower Calls)
 async function solveWithFreeAI(question, isMCQ = false, isExplain = false) {
-  const maxTokens = isExplain ? 450 : 220;
   const deepThinkingPrompt = isMCQ
     ? `Solve this MCQ accurately (watch negative words like NOT/EXCEPT and unit conversions).
 Output **(Letter) Option Text** in bold first, then 1-2 short sentences of explanation. Support English/Gujarati/Hindi.
@@ -1587,10 +1558,31 @@ ${question}`;
 
   try {
     const fastAnswer = await Promise.any([
-      callKiloTextModel("nvidia/nemotron-3.5-lightning:free", systemContent, deepThinkingPrompt, 3200, maxTokens, controllers),
-      callKiloTextModel("kilo-auto/free", systemContent, deepThinkingPrompt, 3200, maxTokens, controllers),
-      callKiloTextModel("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", systemContent, deepThinkingPrompt, 3500, maxTokens, controllers),
-      callPollinationsText(systemContent, deepThinkingPrompt, 3200, controllers)
+      callKiloTextModel(
+        "nvidia/nemotron-3.5-lightning:free",
+        systemContent,
+        deepThinkingPrompt,
+        8500,
+        isExplain ? 800 : 420,
+        controllers,
+        { reasoning: { enabled: false } }
+      ),
+      callKiloTextModel(
+        "liquid/lfm-3-1.7b:free",
+        systemContent,
+        deepThinkingPrompt,
+        4500,
+        350,
+        controllers
+      ),
+      callKiloTextModel(
+        "kilo-auto/free",
+        systemContent,
+        deepThinkingPrompt,
+        9500,
+        900,
+        controllers
+      )
     ]);
     abortAll();
     if (fastAnswer) return fastAnswer;
