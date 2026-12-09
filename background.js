@@ -1468,38 +1468,45 @@ async function solveWithVisionOrOCR(imageBase64, textHint = "", pageContext = {}
     return null;
   };
 
-  // Step 1: Fast OCR + 1-call Text AI (if OCR not in cooldown)
+  // Run OCR (if healthy) in parallel with Vision so a blocked OCR host never delays Vision!
+  const raceBranches = [];
+
   if (isModelReady("ocr-space")) {
-    const ocrText = await runFreeOCR(b64Data, 5500);
-    if (ocrText && ocrText.length > 5) {
-      const parsed = extractMCQ(ocrText);
-      const isMCQ = parsed.options && parsed.options.length >= 2;
-      const qToSolve = isMCQ
-        ? `${parsed.question}\n${parsed.options.map((o) => `(${o.letter}) ${o.text}`).join("\n")}`
-        : ocrText;
-      const aiAns = await solveWithFreeAI(qToSolve, isMCQ, isExplain);
-      if (aiAns && aiAns.length > 3 && !aiAns.includes("Please upload") && !aiAns.includes("paste the screenshot")) {
-        return aiAns;
-      }
-    }
+    raceBranches.push(
+      (async () => {
+        const ocrText = await runFreeOCR(b64Data, 5000);
+        if (!ocrText || ocrText.length <= 5) throw new Error("OCR empty");
+        const parsed = extractMCQ(ocrText);
+        const isMCQ = parsed.options && parsed.options.length >= 2;
+        const qToSolve = isMCQ
+          ? `${parsed.question}\n${parsed.options.map((o) => `(${o.letter}) ${o.text}`).join("\n")}`
+          : ocrText;
+        const aiAns = await solveWithFreeAI(qToSolve, isMCQ, isExplain);
+        if (aiAns && aiAns.length > 3 && !aiAns.includes("Please upload") && !aiAns.includes("paste the screenshot")) {
+          return aiAns;
+        }
+        throw new Error("OCR AI empty");
+      })()
+    );
   }
 
-  // Step 2: Parallel fallback across Vision models if OCR unavailable/empty
-  const visionCalls = [
-    callVisionModel("nvidia/nemotron-3.5-super-vl:free", 11000, { reasoning: { enabled: false } }),
-    callVisionModel("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", 11000, {})
-  ].map((p) => p.then((ans) => (ans ? ans : Promise.reject(new Error("empty")))));
+  raceBranches.push(
+    callVisionModel("nvidia/nemotron-3.5-super-vl:free", 30000, { reasoning: { enabled: false } })
+      .then((ans) => (ans ? ans : Promise.reject(new Error("empty")))),
+    callVisionModel("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", 30000, {})
+      .then((ans) => (ans ? ans : Promise.reject(new Error("empty"))))
+  );
 
   try {
-    const winner = await Promise.any(visionCalls);
+    const winner = await Promise.any(raceBranches);
     if (winner) return winner;
   } catch (e) {}
 
   return null;
 }
 
-// Free Cloud OCR Engine with Rate-Limit Cooldown
-async function runFreeOCR(b64DataUrl, timeoutMs = 5500) {
+// Free Cloud OCR Engine with Rate-Limit & Network Cooldown
+async function runFreeOCR(b64DataUrl, timeoutMs = 5000) {
   if (!isModelReady("ocr-space")) return null;
   try {
     const controller = new AbortController();
@@ -1518,13 +1525,13 @@ async function runFreeOCR(b64DataUrl, timeoutMs = 5500) {
 
     clearTimeout(timeoutId);
     if (res.status === 403 || res.status === 429) {
-      markModelCooldown("ocr-space", 180000);
+      markModelCooldown("ocr-space", 300000);
       return null;
     }
     if (res.ok) {
       const data = await res.json();
       if (data.IsErroredOnProcessing && /limit|quota|maximum/i.test(String(data.ErrorMessage || ""))) {
-        markModelCooldown("ocr-space", 180000);
+        markModelCooldown("ocr-space", 300000);
         return null;
       }
       const txt = data.ParsedResults?.[0]?.ParsedText?.trim();
@@ -1533,6 +1540,8 @@ async function runFreeOCR(b64DataUrl, timeoutMs = 5500) {
       }
     }
   } catch (e) {
+    // If OCR endpoint is unreachable/blocked on this network, skip it for 10 min
+    markModelCooldown("ocr-space", 600000);
     console.warn("OCR.Space fetch error:", e.message || e);
   }
   return null;
@@ -1636,23 +1645,23 @@ ${question}`;
     ? "You are GP, a fast exam solver. Output **(Letter) Option Text** in bold first, then 1-2 short sentences."
     : "You are GP, a fast academic AI assistant. Output the **Direct Answer** in bold first, then a concise explanation.";
 
-  // Pass 1: Single ultra-fast primary call (0.5s-2s, preserves quota for unlimited use)
+  // Pass 1: Single fast primary call (0.5s-2s normally, 18s ceiling so slow spikes never fail!)
   const primaryAns = await callKiloTextModel(
     "nvidia/nemotron-3.5-lightning:free",
     systemContent,
     deepThinkingPrompt,
-    6500,
+    18000,
     isExplain ? 800 : 420,
     { reasoning: { enabled: false } }
   );
   if (primaryAns) return primaryAns;
 
-  // Pass 2: Parallel race of backups (capped at 7s total, never 41s sequential wait!)
+  // Pass 2: Parallel race of backups only if primary fails
   const backupCalls = [
-    callKiloTextModel("kilo-auto/free", systemContent, deepThinkingPrompt, 7000, 900, {}),
-    callKiloTextModel("google/gemma-4-31b-it:free", systemContent, deepThinkingPrompt, 6500, 450, {}),
-    callKiloTextModel("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", systemContent, deepThinkingPrompt, 7500, 900, {}),
-    callPollinationsText(systemContent, deepThinkingPrompt, 5000)
+    callKiloTextModel("kilo-auto/free", systemContent, deepThinkingPrompt, 20000, 900, {}),
+    callKiloTextModel("google/gemma-4-31b-it:free", systemContent, deepThinkingPrompt, 15000, 450, {}),
+    callKiloTextModel("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", systemContent, deepThinkingPrompt, 22000, 900, {}),
+    callPollinationsText(systemContent, deepThinkingPrompt, 18000)
   ].map((p) => p.then((ans) => (ans ? ans : Promise.reject(new Error("empty")))));
 
   try {
@@ -1660,13 +1669,13 @@ ${question}`;
     if (backupWinner) return backupWinner;
   } catch (e) {}
 
-  // Pass 3: Burst retry on primary after clearing cooldown
+  // Pass 3: Final retry on primary after clearing cooldown
   MODEL_COOLDOWN_UNTIL.delete("nvidia/nemotron-3.5-lightning:free");
   const retryPrimary = await callKiloTextModel(
     "nvidia/nemotron-3.5-lightning:free",
     systemContent,
     deepThinkingPrompt,
-    6500,
+    18000,
     isExplain ? 800 : 420,
     { reasoning: { enabled: false } }
   );
@@ -1697,7 +1706,7 @@ ${question && question.trim().length > 0 ? question : "Solve the question shown 
 
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 4500);
+  const timeoutId = setTimeout(() => controller.abort(), 15000);
 
   try {
     const response = await fetch(url, {
