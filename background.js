@@ -1001,11 +1001,38 @@ const EXAM_KNOWLEDGE_BASE = [
 
 const ANSWER_CACHE = new Map();
 const MAX_CACHE_ENTRIES = 60;
+const MODEL_COOLDOWN_UNTIL = new Map();
+let cacheHydrated = false;
+
+function isModelReady(key) {
+  return Date.now() >= (MODEL_COOLDOWN_UNTIL.get(key) || 0);
+}
+
+function markModelCooldown(key, durationMs = 45000) {
+  MODEL_COOLDOWN_UNTIL.set(key, Date.now() + durationMs);
+}
 
 function getCacheKey(cleanQ, imageBase64) {
   const qPart = (cleanQ || "").toLowerCase().replace(/\s+/g, " ").trim().slice(0, 220);
   const imgPart = imageBase64 ? `${imageBase64.length}:${imageBase64.slice(0, 48)}` : "";
   return `${qPart}__${imgPart}`;
+}
+
+async function hydratePersistentCache() {
+  if (cacheHydrated) return;
+  cacheHydrated = true;
+  try {
+    const res = await new Promise((resolve) => {
+      chrome.storage.local.get(["gp_recent_cache"], (d) => resolve(d || {}));
+    });
+    if (Array.isArray(res.gp_recent_cache)) {
+      for (const [k, v] of res.gp_recent_cache) {
+        if (k && v && !ANSWER_CACHE.has(k)) {
+          ANSWER_CACHE.set(k, v);
+        }
+      }
+    }
+  } catch (e) {}
 }
 
 function setAnswerCache(key, answer) {
@@ -1015,6 +1042,10 @@ function setAnswerCache(key, answer) {
     if (firstKey !== undefined) ANSWER_CACHE.delete(firstKey);
   }
   ANSWER_CACHE.set(key, answer);
+  try {
+    const recent = Array.from(ANSWER_CACHE.entries()).slice(-40);
+    chrome.storage.local.set({ gp_recent_cache: recent });
+  } catch (e) {}
 }
 
 async function handleSolveQuestion(question, imageBase64, pageContext = {}) {
@@ -1024,14 +1055,15 @@ async function handleSolveQuestion(question, imageBase64, pageContext = {}) {
     cleanQ = "";
   }
 
+  await hydratePersistentCache();
   const isExplainRequest = /explain step-by-step/i.test(cleanQ);
   const cacheKey = isExplainRequest ? "" : getCacheKey(cleanQ, imageBase64);
   if (cacheKey && ANSWER_CACHE.has(cacheKey)) {
     return { success: true, answer: ANSWER_CACHE.get(cacheKey) };
   }
 
-  // 2. Instant Math Engine (0.001s) - runs before any storage/network wait
-  if (cleanQ) {
+  // 2. Instant Math Engine (0.001s, 0 API calls)
+  if (cleanQ && !isExplainRequest) {
     const mathRes = trySolveMath(cleanQ);
     if (mathRes) {
       if (cacheKey) setAnswerCache(cacheKey, mathRes);
@@ -1378,7 +1410,7 @@ function solveWithThinkingNLP(queryToSolve, cleanQ, pageContext = {}) {
   return `**AI Solver Timed Out / Busy**\n\nCould not get a live AI answer in time for this question. Please click **Explain it** to retry, or add a free personal Gemini API key in **GP Options** for ultra-fast answers.`;
 }
 
-// Ultra-Fast Parallel Multimodal Vision + OCR Race (First-Responder Wins)
+// Unlimited-Friendly Vision + OCR Rotation (1 call at a time, avoids burning quotas)
 async function solveWithVisionOrOCR(imageBase64, textHint = "", pageContext = {}, isExplain = false) {
   if (!imageBase64 || imageBase64.length < 50) return null;
 
@@ -1390,16 +1422,9 @@ async function solveWithVisionOrOCR(imageBase64, textHint = "", pageContext = {}
 - If no options exist: output the **Direct Answer** in bold first, then brief step-by-step solution (do NOT invent option letters).
 - Support English, Gujarati, and Hindi fluently.`;
 
-  const controllers = [];
-  const abortAll = () => {
-    for (const c of controllers) {
-      try { c.abort(); } catch (e) {}
-    }
-  };
-
   const callVisionModel = async (modelName, timeoutMs = 10000, extraBody = {}) => {
+    if (!isModelReady(modelName)) return null;
     const controller = new AbortController();
-    controllers.push(controller);
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const res = await fetch("https://ai-gateway.kilo.ai/api/v1/chat/completions", {
@@ -1423,53 +1448,59 @@ async function solveWithVisionOrOCR(imageBase64, textHint = "", pageContext = {}
         })
       });
       clearTimeout(timeoutId);
+      if (res.status === 429 || res.status === 402) {
+        markModelCooldown(modelName, 60000);
+        return null;
+      }
       if (res.ok) {
         const data = await res.json();
         const ans = data.choices?.[0]?.message?.content?.trim();
         if (ans && ans.length > 3 && !ans.includes("Please upload") && !ans.includes("Please share") && !ans.includes("paste the screenshot")) {
           return ans;
         }
+      } else if (res.status >= 500) {
+        markModelCooldown(modelName, 20000);
       }
     } catch (e) {
       clearTimeout(timeoutId);
+      markModelCooldown(modelName, 15000);
     }
-    throw new Error(`Vision timeout or error on ${modelName}`);
+    return null;
   };
 
-  const ocrThenSolve = async () => {
+  // Step 1: Fast OCR + 1-call Text AI (if OCR not in cooldown)
+  if (isModelReady("ocr-space")) {
     const ocrText = await runFreeOCR(b64Data, 5500);
-    if (!ocrText || ocrText.length <= 5) throw new Error("OCR empty");
-    const parsed = extractMCQ(ocrText);
-    const isMCQ = parsed.options && parsed.options.length >= 2;
-    const qToSolve = isMCQ
-      ? `${parsed.question}\n${parsed.options.map((o) => `(${o.letter}) ${o.text}`).join("\n")}`
-      : ocrText;
-    const aiAns = await solveWithFreeAI(qToSolve, isMCQ, isExplain);
-    if (aiAns && aiAns.length > 3 && !aiAns.includes("Please upload") && !aiAns.includes("paste the screenshot")) {
-      return aiAns;
+    if (ocrText && ocrText.length > 5) {
+      const parsed = extractMCQ(ocrText);
+      const isMCQ = parsed.options && parsed.options.length >= 2;
+      const qToSolve = isMCQ
+        ? `${parsed.question}\n${parsed.options.map((o) => `(${o.letter}) ${o.text}`).join("\n")}`
+        : ocrText;
+      const aiAns = await solveWithFreeAI(qToSolve, isMCQ, isExplain);
+      if (aiAns && aiAns.length > 3 && !aiAns.includes("Please upload") && !aiAns.includes("paste the screenshot")) {
+        return aiAns;
+      }
     }
-    throw new Error("OCR AI empty");
-  };
-
-  // Race Vision models AND OCR+TextAI concurrently — fastest wins and aborts the rest!
-  try {
-    const winner = await Promise.any([
-      ocrThenSolve(),
-      callVisionModel("nvidia/nemotron-3.5-super-vl:free", 10000, { reasoning: { enabled: false } }),
-      callVisionModel("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", 10000)
-    ]);
-    abortAll();
-    if (winner) return winner;
-  } catch (e) {
-    abortAll();
-    console.warn("Parallel Vision/OCR race failed:", e?.message || e);
   }
+
+  // Step 2: Parallel fallback across Vision models if OCR unavailable/empty
+  const visionCalls = [
+    callVisionModel("nvidia/nemotron-3.5-super-vl:free", 11000, { reasoning: { enabled: false } }),
+    callVisionModel("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", 11000, {})
+  ].map((p) => p.then((ans) => (ans ? ans : Promise.reject(new Error("empty")))));
+
+  try {
+    const winner = await Promise.any(visionCalls);
+    if (winner) return winner;
+  } catch (e) {}
 
   return null;
 }
 
-// Free Cloud OCR Engine
+// Free Cloud OCR Engine with Rate-Limit Cooldown
 async function runFreeOCR(b64DataUrl, timeoutMs = 5500) {
+  if (!isModelReady("ocr-space")) return null;
   try {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
@@ -1486,8 +1517,16 @@ async function runFreeOCR(b64DataUrl, timeoutMs = 5500) {
     });
 
     clearTimeout(timeoutId);
+    if (res.status === 403 || res.status === 429) {
+      markModelCooldown("ocr-space", 180000);
+      return null;
+    }
     if (res.ok) {
       const data = await res.json();
+      if (data.IsErroredOnProcessing && /limit|quota|maximum/i.test(String(data.ErrorMessage || ""))) {
+        markModelCooldown("ocr-space", 180000);
+        return null;
+      }
       const txt = data.ParsedResults?.[0]?.ParsedText?.trim();
       if (txt && txt.length > 5) {
         return txt;
@@ -1499,10 +1538,10 @@ async function runFreeOCR(b64DataUrl, timeoutMs = 5500) {
   return null;
 }
 
-// Helper to call Kilo AI text models with safe timeout & optional reasoning override
-async function callKiloTextModel(modelName, systemContent, promptText, timeoutMs = 8500, maxTokens = 450, externalControllers = null, extraBody = {}) {
+// Helper to call a single Kilo AI model with automatic 429/402 cooldown rotation
+async function callKiloTextModel(modelName, systemContent, promptText, timeoutMs = 5500, maxTokens = 450, extraBody = {}) {
+  if (!isModelReady(modelName)) return null;
   const controller = new AbortController();
-  if (externalControllers) externalControllers.push(controller);
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch("https://ai-gateway.kilo.ai/api/v1/chat/completions", {
@@ -1521,20 +1560,68 @@ async function callKiloTextModel(modelName, systemContent, promptText, timeoutMs
       })
     });
     clearTimeout(timeoutId);
+    if (res.status === 429 || res.status === 402) {
+      markModelCooldown(modelName, modelName.includes("lightning") ? 15000 : 45000);
+      return null;
+    }
+    if (res.status === 400) {
+      markModelCooldown(modelName, 30000);
+      return null;
+    }
     if (res.ok) {
       const data = await res.json();
       const answer = data.choices?.[0]?.message?.content?.trim();
       if (answer && answer.length > 1 && !answer.includes("Payment Required") && !answer.includes("Free limit reached")) {
         return answer;
       }
+    } else if (res.status >= 500) {
+      markModelCooldown(modelName, 10000);
     }
   } catch (e) {
     clearTimeout(timeoutId);
+    if (!modelName.includes("lightning")) {
+      markModelCooldown(modelName, 15000);
+    }
   }
-  throw new Error(`Timeout or error on ${modelName}`);
+  return null;
 }
 
-// Zero-Key Ultra-Fast Parallel Race (First Responder Wins, Aborts Slower Calls)
+async function callPollinationsText(systemContent, promptText, timeoutMs = 4500) {
+  if (!isModelReady("pollinations")) return null;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch("https://text.pollinations.ai/", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        messages: [
+          { role: "system", content: systemContent },
+          { role: "user", content: promptText }
+        ],
+        seed: 42
+      })
+    });
+    clearTimeout(timeoutId);
+    if (res.status === 402 || res.status === 429) {
+      markModelCooldown("pollinations", 45000);
+      return null;
+    }
+    if (res.ok) {
+      const text = await res.text();
+      if (text && text.trim().length > 0 && !text.includes("Payment Required") && !text.includes("Free limit reached") && !text.includes("budget")) {
+        return text.trim();
+      }
+    }
+  } catch (e) {
+    clearTimeout(timeoutId);
+    markModelCooldown("pollinations", 20000);
+  }
+  return null;
+}
+
+// Unlimited-Usage Fast Primary + Parallel Backup Race (1 call normally, fast fallback if needed)
 async function solveWithFreeAI(question, isMCQ = false, isExplain = false) {
   const deepThinkingPrompt = isMCQ
     ? `Solve this MCQ accurately (watch negative words like NOT/EXCEPT and unit conversions).
@@ -1549,47 +1636,41 @@ ${question}`;
     ? "You are GP, a fast exam solver. Output **(Letter) Option Text** in bold first, then 1-2 short sentences."
     : "You are GP, a fast academic AI assistant. Output the **Direct Answer** in bold first, then a concise explanation.";
 
-  const controllers = [];
-  const abortAll = () => {
-    for (const c of controllers) {
-      try { c.abort(); } catch (e) {}
-    }
-  };
+  // Pass 1: Single ultra-fast primary call (0.5s-2s, preserves quota for unlimited use)
+  const primaryAns = await callKiloTextModel(
+    "nvidia/nemotron-3.5-lightning:free",
+    systemContent,
+    deepThinkingPrompt,
+    6500,
+    isExplain ? 800 : 420,
+    { reasoning: { enabled: false } }
+  );
+  if (primaryAns) return primaryAns;
+
+  // Pass 2: Parallel race of backups (capped at 7s total, never 41s sequential wait!)
+  const backupCalls = [
+    callKiloTextModel("kilo-auto/free", systemContent, deepThinkingPrompt, 7000, 900, {}),
+    callKiloTextModel("google/gemma-4-31b-it:free", systemContent, deepThinkingPrompt, 6500, 450, {}),
+    callKiloTextModel("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", systemContent, deepThinkingPrompt, 7500, 900, {}),
+    callPollinationsText(systemContent, deepThinkingPrompt, 5000)
+  ].map((p) => p.then((ans) => (ans ? ans : Promise.reject(new Error("empty")))));
 
   try {
-    const fastAnswer = await Promise.any([
-      callKiloTextModel(
-        "nvidia/nemotron-3.5-lightning:free",
-        systemContent,
-        deepThinkingPrompt,
-        8500,
-        isExplain ? 800 : 420,
-        controllers,
-        { reasoning: { enabled: false } }
-      ),
-      callKiloTextModel(
-        "liquid/lfm-3-1.7b:free",
-        systemContent,
-        deepThinkingPrompt,
-        4500,
-        350,
-        controllers
-      ),
-      callKiloTextModel(
-        "kilo-auto/free",
-        systemContent,
-        deepThinkingPrompt,
-        9500,
-        900,
-        controllers
-      )
-    ]);
-    abortAll();
-    if (fastAnswer) return fastAnswer;
-  } catch (e) {
-    abortAll();
-    console.warn("All parallel AI providers timed out or failed.");
-  }
+    const backupWinner = await Promise.any(backupCalls);
+    if (backupWinner) return backupWinner;
+  } catch (e) {}
+
+  // Pass 3: Burst retry on primary after clearing cooldown
+  MODEL_COOLDOWN_UNTIL.delete("nvidia/nemotron-3.5-lightning:free");
+  const retryPrimary = await callKiloTextModel(
+    "nvidia/nemotron-3.5-lightning:free",
+    systemContent,
+    deepThinkingPrompt,
+    6500,
+    isExplain ? 800 : 420,
+    { reasoning: { enabled: false } }
+  );
+  if (retryPrimary) return retryPrimary;
 
   return null;
 }
@@ -1650,19 +1731,56 @@ ${question && question.trim().length > 0 ? question : "Solve the question shown 
   }
 }
 
-// Instant Math Resolver
+// Instant Offline Math & Algebra Resolver (0ms, Unlimited)
 function trySolveMath(text) {
   if (!text) return null;
-  const clean = text.replace(/×/g, "*").replace(/÷/g, "/").replace(/=/g, " ").trim();
+  const trimmed = text.trim();
+
+  // 1. Pure arithmetic expression
+  const clean = trimmed.replace(/×/g, "*").replace(/÷/g, "/").replace(/=/g, " ").trim();
   const mathPattern = /^[0-9\s\+\-\*\/\(\)\.\^%]+$/;
   if (mathPattern.test(clean) && /[0-9]/.test(clean) && /[\+\-\*\/\^%]/.test(clean)) {
     try {
       const sanitized = clean.replace(/\^/g, "**");
       const result = Function('"use strict";return (' + sanitized + ')')();
       if (typeof result === "number" && !isNaN(result) && isFinite(result)) {
-        return `**Direct Answer:** **${result}**\n\n**Calculation:** \`${clean.trim()} = ${result}\``;
+        const rounded = Number.isInteger(result) ? result : Number(result.toFixed(6));
+        return `**Direct Answer:** **${rounded}**\n\n**Calculation:** \`${clean.trim()} = ${rounded}\``;
       }
     } catch (e) {}
   }
+
+  // 2. Percentage: "15% of 200"
+  const pctMatch = trimmed.match(/^(?:what\s+is\s+)?([0-9]+(?:\.[0-9]+)?)\s*%\s+of\s+([0-9]+(?:\.[0-9]+)?)\s*\??$/i);
+  if (pctMatch) {
+    const pct = parseFloat(pctMatch[1]);
+    const base = parseFloat(pctMatch[2]);
+    const val = Number(((pct / 100) * base).toFixed(6));
+    return `**Direct Answer:** **${val}**\n\n**Calculation:** \`(${pct} / 100) × ${base} = ${val}\``;
+  }
+
+  // 3. Square root: "sqrt(144)" or "√144"
+  const sqrtMatch = trimmed.match(/^(?:what\s+is\s+)?(?:sqrt\s*\(|√\s*)([0-9]+(?:\.[0-9]+)?)\)?\s*\??$/i);
+  if (sqrtMatch) {
+    const num = parseFloat(sqrtMatch[1]);
+    const val = Number(Math.sqrt(num).toFixed(6));
+    return `**Direct Answer:** **${val}**\n\n**Calculation:** \`√${num} = ${val}\``;
+  }
+
+  // 4. Simple 1-variable linear equation: "3x + 7 = 22"
+  const eqMatch = trimmed.match(/^(?:solve(?:\s+for\s+x)?[:\s]+)?([\-+]?\d*(?:\.\d+)?)\s*x\s*(?:([+\-])\s*(\d+(?:\.\d+)?))?\s*=\s*([\-+]?\d+(?:\.\d+)?)\s*$/i);
+  if (eqMatch) {
+    const rawA = eqMatch[1];
+    const a = rawA === "" || rawA === "+" ? 1 : rawA === "-" ? -1 : parseFloat(rawA);
+    const op = eqMatch[2] || "+";
+    const bVal = eqMatch[3] ? parseFloat(eqMatch[3]) : 0;
+    const b = op === "-" ? -bVal : bVal;
+    const c = parseFloat(eqMatch[4]);
+    if (!isNaN(a) && a !== 0 && !isNaN(b) && !isNaN(c)) {
+      const x = Number(((c - b) / a).toFixed(6));
+      return `**Direct Answer:** **x = ${x}**\n\n**Calculation:** \`${trimmed} → ${a}x = ${c - b} → x = ${x}\``;
+    }
+  }
+
   return null;
 }
