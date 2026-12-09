@@ -1,7 +1,7 @@
 // Background Service Worker - GP AI Exam Solver (v2.8.28)
 // Zero-Key, Zero-Login Real-Time Solver
 
-const GP_SCRIPT_VERSION = "2.8.33";
+const GP_SCRIPT_VERSION = "2.8.34";
 
 function isInjectableUrl(url) {
   if (!url) return false;
@@ -1015,7 +1015,7 @@ function markModelCooldown(key, durationMs = 45000) {
 function getCacheKey(cleanQ, imageBase64) {
   const qPart = (cleanQ || "").toLowerCase().replace(/\s+/g, " ").trim().slice(0, 220);
   const imgPart = imageBase64 ? `${imageBase64.length}:${imageBase64.slice(0, 48)}` : "";
-  return `v2.8.33::${qPart}__${imgPart}`;
+  return `v2.8.34::${qPart}__${imgPart}`;
 }
 
 async function hydratePersistentCache() {
@@ -1142,7 +1142,7 @@ async function handleSolveQuestion(question, imageBase64, pageContext = {}) {
 
   if (queryToSolve && queryToSolve.length > 2) {
     try {
-      const aiAnswer = await solveWithFreeAI(queryToSolve, isMCQ, isExplainRequest);
+      const aiAnswer = await solveWithFreeAI(queryToSolve, isMCQ, isExplainRequest, parsedMCQ.options);
       if (aiAnswer && aiAnswer.length > 3 && !aiAnswer.includes("Free limit reached") && !aiAnswer.includes("Payment Required") && !aiAnswer.includes("Please upload") && !aiAnswer.includes("paste the screenshot")) {
         if (cacheKey) setAnswerCache(cacheKey, aiAnswer);
         return { success: true, answer: aiAnswer };
@@ -1494,7 +1494,7 @@ async function solveWithVisionOrOCR(imageBase64, textHint = "", pageContext = {}
         const qToSolve = isMCQ
           ? `${parsed.question}\n${parsed.options.map((o) => `(${o.letter}) ${o.text}`).join("\n")}`
           : ocrText;
-        const aiAns = await solveWithFreeAI(qToSolve, isMCQ, isExplain);
+        const aiAns = await solveWithFreeAI(qToSolve, isMCQ, isExplain, parsed.options);
         if (aiAns && aiAns.length > 3 && !aiAns.includes("Please upload") && !aiAns.includes("paste the screenshot")) {
           return aiAns;
         }
@@ -1647,17 +1647,84 @@ function needsLogicalReasoning(question) {
   return /\b(taller|shorter|older|younger|heavier|lighter|faster|slower|greater|smaller|least|most|shortest|tallest|can't be determined|cannot be determined|not enough|data inadequate|none of these|neither|both|all of|blood|father|mother|sister|brother|uncle|aunt|north|south|east|west|ratio|percent|profit|loss|speed|distance|train|boat|pipe|clock|calendar|series|missing|odd one out|except|incorrect|false|not true|calculate|find the value|how many)\b/i.test(question || "");
 }
 
-// Unlimited-Usage Fast Primary + Parallel Backup Race (Uses low reasoning on logic/math puzzles, instant on factual MCQs)
-async function solveWithFreeAI(question, isMCQ = false, isExplain = false) {
+function formatAndVerifyMCQAnswer(rawAnswer, parsedOptions = []) {
+  if (!rawAnswer) return rawAnswer;
+  const trimmed = rawAnswer.trim();
+
+  const ansMatch = trimmed.match(/(?:^|\n)\s*(?:\*\*)?(?:Final\s+)?Answer\s*:\s*(.+?)(?:\n|$)/i);
+  const factMatch = trimmed.match(/(?:^|\n)\s*(?:\*\*)?(?:Fact|Explanation|Analysis)\s*:\s*([\s\S]*?)(?=(?:\n\s*(?:\*\*)?(?:Final\s+)?Answer\s*:)|$)/i);
+
+  let answerLine = ansMatch ? ansMatch[1].trim() : "";
+  let explanation = factMatch ? factMatch[1].trim() : "";
+
+  if (!answerLine) {
+    return trimmed;
+  }
+
+  const cleanAns = answerLine.replace(/\*\*/g, "").trim();
+  const letterTextMatch = cleanAns.match(/^\(?([A-Fa-f])\)?[\.\:\)]?\s*(.*)$/);
+  let chosenLetter = letterTextMatch ? letterTextMatch[1].toUpperCase() : "";
+  let chosenText = letterTextMatch ? letterTextMatch[2].trim() : cleanAns;
+
+  if (Array.isArray(parsedOptions) && parsedOptions.length >= 2) {
+    const normChosen = chosenText.toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+    let bestOpt = null;
+    let bestScore = 0;
+
+    if (normChosen.length > 0) {
+      for (const opt of parsedOptions) {
+        const normOpt = opt.text.toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+        if (normOpt === normChosen) {
+          bestOpt = opt;
+          bestScore = 1000;
+          break;
+        }
+        const chosenWords = new Set(normChosen.split(" ").filter(Boolean));
+        const optWords = normOpt.split(" ").filter(Boolean);
+        const overlap = optWords.filter((w) => chosenWords.has(w)).length;
+        const score = overlap / Math.max(1, Math.max(optWords.length, chosenWords.size));
+        if (score > bestScore) {
+          bestScore = score;
+          bestOpt = opt;
+        }
+      }
+    }
+
+    if (bestOpt && bestScore >= 0.7) {
+      chosenLetter = bestOpt.letter;
+      chosenText = bestOpt.text;
+    } else if (chosenLetter) {
+      const byLetter = parsedOptions.find((o) => o.letter === chosenLetter);
+      if (byLetter) {
+        chosenText = byLetter.text;
+      }
+    }
+  }
+
+  const header = chosenLetter
+    ? `**(${chosenLetter}) ${chosenText}**`
+    : `**${chosenText}**`;
+
+  if (!explanation) {
+    explanation = trimmed.replace(ansMatch[0], "").trim();
+  }
+
+  return explanation ? `${header}\n\n${explanation}` : header;
+}
+
+// Unlimited-Usage Fast Primary + Parallel Backup Race
+// Uses Verify-First (Fact -> Answer) on MCQs so reasoning is solid even without slow thinking tokens, then reorders Direct Answer to the top!
+async function solveWithFreeAI(question, isMCQ = false, isExplain = false, parsedOptions = []) {
   const useReasoning = needsLogicalReasoning(question);
 
   const deepThinkingPrompt = isMCQ
-    ? `Solve this MCQ accurately using strict logic (do NOT guess).
+    ? `Analyze carefully and verify ALL options word-for-word before choosing (do NOT guess on the first token).
 RULES:
-1. Check negative words (NOT, EXCEPT, FALSE) and unit conversions.
-2. NEVER assume any unstated comparison (e.g. if A > B and A > C, B vs C is unknown — choose "Can't be determined" / "Data inadequate" if available).
-3. Copy the EXACT option letter AND exact option text from the question (never mix a letter from one option with text from another).
-4. Output **(Letter) Exact Option Text** first, then 1-2 short sentences of verification. Support English/Gujarati/Hindi.
+1. Check negative words (NOT, EXCEPT, FALSE), exact language vs script pairs, and unit conversions.
+2. NEVER assume any unstated comparison (if A > B and A > C, B vs C is unknown — choose "Can't be determined" / "Data inadequate" if listed).
+3. First write "Fact:" with 1-2 short sentences verifying the exact fact and comparing the options.
+4. Then write "Answer: **(Letter) Exact Option Text**" copying the exact matching option letter and exact text.
+Support English, Gujarati, and Hindi.
 
 ${question}`
     : `Solve directly and accurately. State the **Direct Answer** in bold first (do NOT invent option letters A/B/C/D), followed by a concise explanation${isExplain ? " with clear steps" : ""}. Support English/Gujarati/Hindi.
@@ -1665,14 +1732,16 @@ ${question}`
 ${question}`;
 
   const systemContent = isMCQ
-    ? "You are GP, an exact logical exam solver. Verify every constraint without assuming unstated links, match the exact option letter and text, and output **(Letter) Exact Option Text** followed by concise proof."
+    ? 'You are GP, an exact exam solver. Always write "Fact: <1-2 sentences verifying each option>" FIRST, then "Answer: **(Letter) Exact Option Text**". Never guess a letter before verifying the options.'
     : "You are GP, a fast academic AI assistant. Output the **Direct Answer** in bold first, then a concise explanation.";
 
   const primaryExtra = useReasoning ? { reasoning: { effort: "low" } } : { reasoning: { enabled: false } };
-  const primaryMaxTokens = useReasoning ? 1400 : (isExplain ? 800 : 420);
-
+  const primaryMaxTokens = useReasoning ? 1400 : (isExplain ? 800 : 450);
   const primaryTimeout = useReasoning ? 22000 : 12000;
-  // Pass 1: Single fast primary call (1-2s for factual MCQs/queries, accurate low-effort reasoning for logic/math puzzles)
+
+  const finalize = (raw) => (isMCQ ? formatAndVerifyMCQAnswer(raw, parsedOptions) : raw);
+
+  // Pass 1: Single fast primary call
   const primaryAns = await callKiloTextModel(
     "nvidia/nemotron-3.5-lightning:free",
     systemContent,
@@ -1681,7 +1750,7 @@ ${question}`;
     primaryMaxTokens,
     primaryExtra
   );
-  if (primaryAns) return primaryAns;
+  if (primaryAns) return finalize(primaryAns);
 
   // Pass 2: Parallel race of backups only if primary fails
   const backupCalls = [
@@ -1693,7 +1762,7 @@ ${question}`;
 
   try {
     const backupWinner = await Promise.any(backupCalls);
-    if (backupWinner) return backupWinner;
+    if (backupWinner) return finalize(backupWinner);
   } catch (e) {}
 
   // Pass 3: Final retry on primary after clearing cooldown
@@ -1702,11 +1771,11 @@ ${question}`;
     "nvidia/nemotron-3.5-lightning:free",
     systemContent,
     deepThinkingPrompt,
-    18000,
+    primaryTimeout,
     primaryMaxTokens,
     primaryExtra
   );
-  if (retryPrimary) return retryPrimary;
+  if (retryPrimary) return finalize(retryPrimary);
 
   return null;
 }

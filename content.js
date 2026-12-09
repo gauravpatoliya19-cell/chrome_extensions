@@ -801,7 +801,8 @@
 
     const isGarbage = (txt) => {
       if (!txt) return true;
-      const t = txt.trim();
+      const t = txt.replace(/^[ⓘℹ️×✕✓✔•\s]+/g, "").trim();
+      if (!t) return true;
       if (/^(cut|snip|solve|gp|\[q\]|next question|explain it|copy|clear answer|previous|next|menu|buy premium)+$/i.test(t)) return true;
       if (/^(this is correct answer|your answer is wrong|correct answer|wrong answer)$/i.test(t)) return true;
       if (/^\d+\s*mark[s]?$/i.test(t)) return true;
@@ -1777,7 +1778,7 @@
           syncKaterVisibility(true);
         }
         if (typeof sendResponse === "function") {
-          sendResponse({ ok: true, version: "2.8.33" });
+          sendResponse({ ok: true, version: "2.8.34" });
         }
         return false;
       };
