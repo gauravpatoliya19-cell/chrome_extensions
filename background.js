@@ -1,7 +1,7 @@
 // Background Service Worker - GP AI Exam Solver (v2.8.28)
 // Zero-Key, Zero-Login Real-Time Solver
 
-const GP_SCRIPT_VERSION = "2.8.36";
+const GP_SCRIPT_VERSION = "2.8.37";
 
 function isInjectableUrl(url) {
   if (!url) return false;
@@ -1015,7 +1015,7 @@ function markModelCooldown(key, durationMs = 45000) {
 function getCacheKey(cleanQ, imageBase64) {
   const qPart = (cleanQ || "").toLowerCase().replace(/\s+/g, " ").trim().slice(0, 220);
   const imgPart = imageBase64 ? `${imageBase64.length}:${imageBase64.slice(0, 48)}` : "";
-  return `v2.8.36::${qPart}__${imgPart}`;
+  return `v2.8.37::${qPart}__${imgPart}`;
 }
 
 async function hydratePersistentCache() {
@@ -1104,7 +1104,8 @@ async function handleSolveQuestion(question, imageBase64, pageContext = {}) {
     queryToSolve = `${parsedMCQ.question}\n${parsedMCQ.options.map((o) => `(${o.letter}) ${o.text}`).join("\n")}`;
   }
 
-  if (!isExplainRequest && cleanQ && cleanQ.length > 4) {
+  const hasNegationOrStatements = /\b(not|except|incorrect|false|other than|apart from|wrong|neither|world|earth)\b/i.test(cleanQ) || /\b1[\.\)]\s+.+\b2[\.\)]\s+/s.test(cleanQ);
+  if (!isExplainRequest && !hasNegationOrStatements && cleanQ && cleanQ.length > 4) {
     const normCheck = (isMCQ ? parsedMCQ.question : cleanQ).toLowerCase();
     for (const entry of EXAM_KNOWLEDGE_BASE) {
       const matchedTriggers = entry.triggers.filter((t) => normCheck.includes(t));
@@ -1628,7 +1629,9 @@ async function callPollinationsText(systemContent, promptText, timeoutMs = 4500)
   return null;
 }
 
-function needsLogicalReasoning(question) {
+function needsLogicalReasoning(question, isMCQ = false) {
+  if (isMCQ) return true;
+  if (/[\u0A80-\u0AFF\u0900-\u097F]/.test(question || "")) return true;
   return /\b(taller|shorter|older|younger|heavier|lighter|faster|slower|greater|smaller|least|most|shortest|tallest|can't be determined|cannot be determined|not enough|data inadequate|none of these|neither|both|all of|blood|father|mother|sister|brother|uncle|aunt|north|south|east|west|ratio|percent|profit|loss|speed|distance|train|boat|pipe|clock|calendar|series|missing|odd one out|except|incorrect|false|not true|calculate|find the value|how many)\b/i.test(question || "");
 }
 
@@ -1636,29 +1639,49 @@ function formatAndVerifyMCQAnswer(rawAnswer, parsedOptions = []) {
   if (!rawAnswer) return rawAnswer;
   const trimmed = rawAnswer.trim();
 
-  const ansMatch = trimmed.match(/(?:^|\n)\s*(?:\*\*)?(?:Final\s+)?Answer\s*:\s*(.+?)(?:\n|$)/i);
-  const factMatch = trimmed.match(/(?:^|\n)\s*(?:\*\*)?(?:Fact|Explanation|Analysis)\s*:\s*([\s\S]*?)(?=(?:\n\s*(?:\*\*)?(?:Final\s+)?Answer\s*:)|$)/i);
+  const ansMatch = trimmed.match(/(?:^|\n)\s*(?:\*\*)?(?:Final\s+|Correct\s+)?Answer\s*:\s*(.+?)(?:\n|$)/i);
+  const factMatch = trimmed.match(/(?:^|\n)\s*(?:\*\*)?(?:Fact|Explanation|Analysis|Reasoning)\s*:\s*([\s\S]*?)(?=(?:\n\s*(?:\*\*)?(?:Final\s+|Correct\s+)?Answer\s*:)|$)/i);
 
   let answerLine = ansMatch ? ansMatch[1].trim() : "";
   let explanation = factMatch ? factMatch[1].trim() : "";
+  let matchedSpanToRemove = ansMatch ? ansMatch[0] : "";
+
+  // Fallback: if model omitted "Answer:" and put **(B) ...** on the final line, extract it
+  if (!answerLine) {
+    const lines = trimmed.split("\n").map((l) => l.trim()).filter(Boolean);
+    const lastLine = lines[lines.length - 1] || "";
+    const lastClean = lastLine.replace(/\*\*/g, "").replace(/^(?:option|choice|correct answer|answer)\s*[:\-]?\s*/i, "").trim();
+    if (/^\(?[A-Fa-f]\)?[\.\:\)]?\s+/.test(lastClean) || /^\([A-Fa-f]\)$/.test(lastClean)) {
+      answerLine = lastLine;
+      matchedSpanToRemove = lastLine;
+      if (lines.length > 1) {
+        explanation = lines.slice(0, -1).join("\n").trim();
+      }
+    }
+  }
 
   if (!answerLine) {
     return trimmed;
   }
 
-  const cleanAns = answerLine.replace(/\*\*/g, "").trim();
+  const cleanAns = answerLine
+    .replace(/\*\*/g, "")
+    .replace(/^(?:the\s+correct\s+answer\s+is|correct\s+answer|option|choice)\s*[:\-]?\s*/i, "")
+    .trim();
   const letterTextMatch = cleanAns.match(/^\(?([A-Fa-f])\)?[\.\:\)]?\s*(.*)$/);
   let chosenLetter = letterTextMatch ? letterTextMatch[1].toUpperCase() : "";
   let chosenText = letterTextMatch ? letterTextMatch[2].trim() : cleanAns;
 
   if (Array.isArray(parsedOptions) && parsedOptions.length >= 2) {
-    const normChosen = chosenText.toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+    const normStr = (s) => (s || "").toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
+    const normChosen = normStr(chosenText);
     let bestOpt = null;
     let bestScore = 0;
 
     if (normChosen.length > 0) {
       for (const opt of parsedOptions) {
-        const normOpt = opt.text.toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+        const normOpt = normStr(opt.text);
+        if (!normOpt) continue;
         if (normOpt === normChosen) {
           bestOpt = opt;
           bestScore = 1000;
@@ -1690,18 +1713,18 @@ function formatAndVerifyMCQAnswer(rawAnswer, parsedOptions = []) {
     ? `**(${chosenLetter}) ${chosenText}**`
     : `**${chosenText}**`;
 
-  if (!explanation) {
-    explanation = trimmed.replace(ansMatch[0], "").trim();
+  if (!explanation && matchedSpanToRemove) {
+    explanation = trimmed.replace(matchedSpanToRemove, "").trim();
   }
-  explanation = explanation.replace(/(?:^|\n)\s*(?:\*\*)?(?:Fact|Explanation|Analysis)\s*:\s*(?:\*\*)?\s*/gi, "\n").trim();
+  explanation = explanation.replace(/(?:^|\n)\s*(?:\*\*)?(?:Fact|Explanation|Analysis|Reasoning)\s*:\s*(?:\*\*)?\s*/gi, "\n").trim();
 
   return explanation ? `${header}\n\n${explanation}` : header;
 }
 
 // Unlimited-Usage Fast Primary + Parallel Backup Race
-// Uses Verify-First (Fact -> Answer) on MCQs so reasoning is solid even without slow thinking tokens, then reorders Direct Answer to the top!
+// Uses low-effort reasoning on all MCQs/logic/Gujarati/Hindi so tricky exam questions don't guess wrong!
 async function solveWithFreeAI(question, isMCQ = false, isExplain = false, parsedOptions = []) {
-  const useReasoning = needsLogicalReasoning(question);
+  const useReasoning = needsLogicalReasoning(question, isMCQ);
 
   const deepThinkingPrompt = isMCQ
     ? `Analyze carefully and verify ALL options word-for-word before choosing (do NOT guess on the first token).
