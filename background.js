@@ -1,7 +1,7 @@
 // Background Service Worker - GP AI Exam Solver (v2.8.28)
 // Zero-Key, Zero-Login Real-Time Solver
 
-const GP_SCRIPT_VERSION = "2.8.35";
+const GP_SCRIPT_VERSION = "2.8.36";
 
 function isInjectableUrl(url) {
   if (!url) return false;
@@ -1015,7 +1015,7 @@ function markModelCooldown(key, durationMs = 45000) {
 function getCacheKey(cleanQ, imageBase64) {
   const qPart = (cleanQ || "").toLowerCase().replace(/\s+/g, " ").trim().slice(0, 220);
   const imgPart = imageBase64 ? `${imageBase64.length}:${imageBase64.slice(0, 48)}` : "";
-  return `v2.8.35::${qPart}__${imgPart}`;
+  return `v2.8.36::${qPart}__${imgPart}`;
 }
 
 async function hydratePersistentCache() {
@@ -1693,6 +1693,7 @@ function formatAndVerifyMCQAnswer(rawAnswer, parsedOptions = []) {
   if (!explanation) {
     explanation = trimmed.replace(ansMatch[0], "").trim();
   }
+  explanation = explanation.replace(/(?:^|\n)\s*(?:\*\*)?(?:Fact|Explanation|Analysis)\s*:\s*(?:\*\*)?\s*/gi, "\n").trim();
 
   return explanation ? `${header}\n\n${explanation}` : header;
 }
