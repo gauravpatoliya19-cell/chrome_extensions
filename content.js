@@ -1043,9 +1043,9 @@
 
     if (collected.length === 0) return "";
 
-    // Sort top-to-bottom (grouped by line threshold ~8px), then left-to-right
+    // Sort top-to-bottom (grouped by line threshold ~11px for option badges), then left-to-right
     collected.sort((a, b) => {
-      if (Math.abs(a.top - b.top) > 8) {
+      if (Math.abs(a.top - b.top) > 11) {
         return a.top - b.top;
       }
       return a.left - b.left;
@@ -1056,7 +1056,7 @@
     let currentY = -999;
 
     for (const item of collected) {
-      if (Math.abs(item.top - currentY) > 8) {
+      if (Math.abs(item.top - currentY) > 11) {
         if (currentLine.length > 0) {
           const lineStr = currentLine.join(" ").trim();
           if (lineStr && !lines.includes(lineStr)) {
@@ -1894,7 +1894,7 @@
           syncKaterVisibility(true);
         }
         if (typeof sendResponse === "function") {
-          sendResponse({ ok: true, version: "2.8.30" });
+          sendResponse({ ok: true, version: "2.8.32" });
         }
         return false;
       };

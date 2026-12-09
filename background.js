@@ -1,7 +1,7 @@
 // Background Service Worker - GP AI Exam Solver (v2.8.28)
 // Zero-Key, Zero-Login Real-Time Solver
 
-const GP_SCRIPT_VERSION = "2.8.30";
+const GP_SCRIPT_VERSION = "2.8.32";
 
 function isInjectableUrl(url) {
   if (!url) return false;
@@ -1015,7 +1015,7 @@ function markModelCooldown(key, durationMs = 45000) {
 function getCacheKey(cleanQ, imageBase64) {
   const qPart = (cleanQ || "").toLowerCase().replace(/\s+/g, " ").trim().slice(0, 220);
   const imgPart = imageBase64 ? `${imageBase64.length}:${imageBase64.slice(0, 48)}` : "";
-  return `${qPart}__${imgPart}`;
+  return `v2.8.32::${qPart}__${imgPart}`;
 }
 
 async function hydratePersistentCache() {
@@ -1185,8 +1185,20 @@ function extractMCQ(rawText) {
     return false;
   };
 
-  const lines = rawText.split("\n").map((l) => l.trim()).filter((l) => Boolean(l) && !isPureNoise(l));
-  if (lines.length === 0) return { question: "", options: [] };
+  const rawLines = rawText.split("\n").map((l) => l.trim()).filter((l) => Boolean(l) && !isPureNoise(l));
+  if (rawLines.length === 0) return { question: "", options: [] };
+
+  // Merge standalone option markers ("a", "(b)", "c.", "1)") with the following text line
+  const lines = [];
+  for (let i = 0; i < rawLines.length; i++) {
+    const markerMatch = rawLines[i].match(/^[\(\[]?([A-Da-d1-4]|[અબકડ])[\)\]\.\:\-]?$/);
+    if (markerMatch && i + 1 < rawLines.length && !/^[\(\[]?([A-Da-d1-4]|[અબકડ])[\)\]\.\:\-]?$/.test(rawLines[i + 1])) {
+      lines.push(`(${markerMatch[1]}) ${rawLines[i + 1]}`);
+      i++;
+    } else {
+      lines.push(rawLines[i]);
+    }
+  }
 
   function matchLineOptions(line) {
     // 1. Grid line with 2 or more options: e.g. "(A) 120 m  (B) 180 m"
@@ -1630,11 +1642,22 @@ async function callPollinationsText(systemContent, promptText, timeoutMs = 4500)
   return null;
 }
 
-// Unlimited-Usage Fast Primary + Parallel Backup Race (1 call normally, fast fallback if needed)
+function needsLogicalReasoning(question, isMCQ) {
+  if (isMCQ) return true;
+  return /\b(taller|shorter|older|younger|heavier|lighter|faster|slower|greater|smaller|least|most|shortest|tallest|can't be determined|cannot be determined|not enough|data inadequate|none of these|neither|both|all of|blood|father|mother|sister|brother|uncle|aunt|north|south|east|west|ratio|percent|profit|loss|speed|distance|train|boat|pipe|clock|calendar|series|missing|odd one out|except|incorrect|false|not true)\b/i.test(question || "");
+}
+
+// Unlimited-Usage Fast Primary + Parallel Backup Race (Uses low reasoning on MCQs/logic so it never guesses!)
 async function solveWithFreeAI(question, isMCQ = false, isExplain = false) {
+  const useReasoning = needsLogicalReasoning(question, isMCQ);
+
   const deepThinkingPrompt = isMCQ
-    ? `Solve this MCQ accurately (watch negative words like NOT/EXCEPT and unit conversions).
-Output **(Letter) Option Text** in bold first, then 1-2 short sentences of explanation. Support English/Gujarati/Hindi.
+    ? `Solve this MCQ accurately using strict logic (do NOT guess).
+RULES:
+1. Check negative words (NOT, EXCEPT, FALSE) and unit conversions.
+2. NEVER assume any unstated comparison (e.g. if A > B and A > C, B vs C is unknown — choose "Can't be determined" / "Data inadequate" if available).
+3. Copy the EXACT option letter AND exact option text from the question (never mix a letter from one option with text from another).
+4. Output **(Letter) Exact Option Text** first, then 1-2 short sentences of verification. Support English/Gujarati/Hindi.
 
 ${question}`
     : `Solve directly and accurately. State the **Direct Answer** in bold first (do NOT invent option letters A/B/C/D), followed by a concise explanation${isExplain ? " with clear steps" : ""}. Support English/Gujarati/Hindi.
@@ -1642,25 +1665,28 @@ ${question}`
 ${question}`;
 
   const systemContent = isMCQ
-    ? "You are GP, a fast exam solver. Output **(Letter) Option Text** in bold first, then 1-2 short sentences."
+    ? "You are GP, an exact logical exam solver. Verify every constraint without assuming unstated links, match the exact option letter and text, and output **(Letter) Exact Option Text** followed by concise proof."
     : "You are GP, a fast academic AI assistant. Output the **Direct Answer** in bold first, then a concise explanation.";
 
-  // Pass 1: Single fast primary call (0.5s-2s normally, 18s ceiling so slow spikes never fail!)
+  const primaryExtra = useReasoning ? { reasoning: { effort: "low" } } : { reasoning: { enabled: false } };
+  const primaryMaxTokens = useReasoning ? 1400 : (isExplain ? 800 : 420);
+
+  // Pass 1: Single fast primary call (0.5s-2s for simple queries, accurate low-effort reasoning for MCQs/logic)
   const primaryAns = await callKiloTextModel(
     "nvidia/nemotron-3.5-lightning:free",
     systemContent,
     deepThinkingPrompt,
     18000,
-    isExplain ? 800 : 420,
-    { reasoning: { enabled: false } }
+    primaryMaxTokens,
+    primaryExtra
   );
   if (primaryAns) return primaryAns;
 
   // Pass 2: Parallel race of backups only if primary fails
   const backupCalls = [
-    callKiloTextModel("kilo-auto/free", systemContent, deepThinkingPrompt, 20000, 900, {}),
-    callKiloTextModel("google/gemma-4-31b-it:free", systemContent, deepThinkingPrompt, 15000, 450, {}),
-    callKiloTextModel("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", systemContent, deepThinkingPrompt, 22000, 900, {}),
+    callKiloTextModel("kilo-auto/free", systemContent, deepThinkingPrompt, 20000, 1200, {}),
+    callKiloTextModel("google/gemma-4-31b-it:free", systemContent, deepThinkingPrompt, 15000, 500, {}),
+    callKiloTextModel("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", systemContent, deepThinkingPrompt, 22000, 1200, {}),
     callPollinationsText(systemContent, deepThinkingPrompt, 18000)
   ].map((p) => p.then((ans) => (ans ? ans : Promise.reject(new Error("empty")))));
 
@@ -1676,8 +1702,8 @@ ${question}`;
     systemContent,
     deepThinkingPrompt,
     18000,
-    isExplain ? 800 : 420,
-    { reasoning: { enabled: false } }
+    primaryMaxTokens,
+    primaryExtra
   );
   if (retryPrimary) return retryPrimary;
 
