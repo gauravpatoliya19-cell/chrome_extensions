@@ -789,11 +789,11 @@
     if (tip) tip.remove();
   }
 
-  // 7. High-Precision DOM Text Extraction - Strictly Excludes Extension UI
+  // 7. High-Precision DOM Text Extraction (Deduplicated, Single-Pass, Strictly Excludes Extension UI)
   function extractTextFromCrop(cropRect) {
     const collected = [];
+    const seenNodes = new Set();
 
-    // Helper: test if an element is part of extension UI
     const isExtensionNode = (el) => {
       if (!el) return false;
       return !!el.closest("[id^='gp-'], [class^='gp-']");
@@ -801,166 +801,107 @@
 
     const isGarbage = (txt) => {
       if (!txt) return true;
-      return /^(cut|snip|solve|gp|\[q\]|next question|explain it|copy)+$/i.test(txt.trim());
+      const t = txt.trim();
+      if (/^(cut|snip|solve|gp|\[q\]|next question|explain it|copy|clear answer|previous|next|menu|buy premium)+$/i.test(t)) return true;
+      if (/^(this is correct answer|your answer is wrong|correct answer|wrong answer)$/i.test(t)) return true;
+      if (/^\d+\s*mark[s]?$/i.test(t)) return true;
+      return false;
     };
 
-    // Method 1: elementsFromPoint Coordinate Grid Sampling (Never misses any element, even in Shadow DOM or custom UI)
-    try {
-      const stepX = Math.max(14, Math.floor(cropRect.width / 16));
-      const stepY = Math.max(10, Math.floor(cropRect.height / 16));
-      const seenElements = new Set();
+    const isRectInCrop = (r) => {
+      if (!r || r.width <= 0 || r.height <= 0) return false;
+      const interW = Math.min(r.right, cropRect.right + 2) - Math.max(r.left, cropRect.left - 2);
+      const interH = Math.min(r.bottom, cropRect.bottom + 2) - Math.max(r.top, cropRect.top - 2);
+      if (interW <= 0 || interH <= 0) return false;
+      const centerX = (r.left + r.right) / 2;
+      const centerY = (r.top + r.bottom) / 2;
+      const centerInside =
+        centerX >= cropRect.left - 4 &&
+        centerX <= cropRect.right + 4 &&
+        centerY >= cropRect.top - 4 &&
+        centerY <= cropRect.bottom + 4;
+      const areaRatio = (interW * interH) / Math.max(1, r.width * r.height);
+      return centerInside || areaRatio >= 0.35;
+    };
 
-      for (let y = cropRect.top + 3; y <= cropRect.bottom - 3; y += stepY) {
-        for (let x = cropRect.left + 3; x <= cropRect.right - 3; x += stepX) {
-          const els = document.elementsFromPoint(x, y) || [];
-          for (const el of els) {
-            if (!el || seenElements.has(el) || isExtensionNode(el)) continue;
-            seenElements.add(el);
-
-            const r = el.getBoundingClientRect();
-            const aria = (el.getAttribute("aria-label") || "").trim();
-            const title = (el.getAttribute("title") || "").trim();
-            const alt = (el.getAttribute("alt") || "").trim();
-            const val = (el.value || "").trim();
-
-            if (aria && aria.length > 1 && !isGarbage(aria)) {
-              collected.push({ text: aria, top: r.top || y, left: r.left || x });
-            }
-            if (title && title !== aria && title.length > 1 && !isGarbage(title)) {
-              collected.push({ text: title, top: r.top || y, left: r.left || x });
-            }
-            if (alt && alt.length > 1 && !isGarbage(alt)) {
-              collected.push({ text: alt, top: r.top || y, left: r.left || x });
-            }
-            if (val && val.length > 1 && !isGarbage(val)) {
-              collected.push({ text: val, top: r.top || y, left: r.left || x });
-            }
-
-            // If leaf element or element with text
-            if (el.childElementCount === 0) {
-              const leafTxt = (el.innerText || el.textContent || "").trim();
-              if (leafTxt && leafTxt.length > 0 && !isGarbage(leafTxt)) {
-                collected.push({ text: leafTxt, top: r.top || y, left: r.left || x });
-              }
-            } else {
-              const directTxt = (el.innerText || "").trim();
-              if (directTxt && !isGarbage(directTxt) && r.width <= cropRect.width + 30 && r.height <= cropRect.height + 30) {
-                const splitLines = directTxt.split("\n").map((l) => l.trim()).filter((l) => l && !isGarbage(l));
-                splitLines.forEach((sl, idx) => {
-                  collected.push({ text: sl, top: (r.top || y) + (idx * 16), left: r.left || x });
-                });
-              }
-            }
-          }
-        }
-      }
-    } catch (err) {}
-
-    // Method 2: Check all elements intersecting cropRect
-    try {
-      const allEls = document.querySelectorAll(
-        "p, span, div, td, th, li, label, b, strong, i, em, a, h1, h2, h3, h4, h5, h6, button, [role='button'], input, textarea, c-wiz"
-      );
-
-      for (const el of allEls) {
-        if (isExtensionNode(el)) continue;
-
-        const r = el.getBoundingClientRect();
-        if (r.width > 0 && r.height > 0) {
-          const intersects = !(
-            r.right < cropRect.left - 4 ||
-            r.left > cropRect.right + 4 ||
-            r.bottom < cropRect.top - 4 ||
-            r.top > cropRect.bottom + 4
-          );
-
-          if (intersects) {
-            // Check aria-label, title, and alt
-            const aria = (el.getAttribute("aria-label") || "").trim();
-            const title = (el.getAttribute("title") || "").trim();
-            const alt = (el.getAttribute("alt") || "").trim();
-            const val = (el.value || "").trim();
-
-            if (aria && aria.length > 1 && !isGarbage(aria)) {
-              collected.push({ text: aria, top: r.top, left: r.left });
-            }
-            if (title && title !== aria && title.length > 1 && !isGarbage(title)) {
-              collected.push({ text: title, top: r.top, left: r.left });
-            }
-            if (alt && alt.length > 1 && !isGarbage(alt)) {
-              collected.push({ text: alt, top: r.top, left: r.left });
-            }
-            if (val && val.length > 1 && !isGarbage(val)) {
-              collected.push({ text: val, top: r.top, left: r.left });
-            }
-
-            // Direct text or text nodes
-            if (el.childElementCount === 0) {
-              const leafTxt = (el.innerText || el.textContent || "").trim();
-              if (leafTxt && !isGarbage(leafTxt)) {
-                collected.push({ text: leafTxt, top: r.top, left: r.left });
-              }
-            } else {
-              try {
-                const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-                let tNode;
-                while ((tNode = walker.nextNode())) {
-                  const nodeVal = (tNode.nodeValue || "").trim();
-                  if (nodeVal && !isGarbage(nodeVal)) {
-                    const range = document.createRange();
-                    range.selectNodeContents(tNode);
-                    const tRect = range.getBoundingClientRect();
-                    if (tRect.width > 0 && tRect.height > 0) {
-                      const tIntersects = !(
-                        tRect.right < cropRect.left - 4 ||
-                        tRect.left > cropRect.right + 4 ||
-                        tRect.bottom < cropRect.top - 4 ||
-                        tRect.top > cropRect.bottom + 4
-                      );
-                      if (tIntersects) {
-                        collected.push({ text: nodeVal, top: tRect.top, left: tRect.left });
-                      }
-                    }
-                  }
-                }
-              } catch (e) {}
-            }
-          }
-        }
-      }
-    } catch (err) {}
-
-    // Method 2B: Shadow DOM Traversal for web-component test portals (only when needed)
-    if (collected.length < 2) {
+    const collectFromRoot = (root, offsetX = 0, offsetY = 0) => {
+      if (!root) return;
       try {
-        const scanShadowRoots = (root) => {
-          if (!root) return;
-          const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
-          for (const el of all) {
-            if (el.shadowRoot) scanShadowRoots(el.shadowRoot);
-            if (!root.host) continue;
-            const r = el.getBoundingClientRect();
-            if (r.width > 0 && r.height > 0) {
-              const intersects = !(
-                r.right < cropRect.left - 4 ||
-                r.left > cropRect.right + 4 ||
-                r.bottom < cropRect.top - 4 ||
-                r.top > cropRect.bottom + 4
-              );
-              if (intersects && el.childElementCount === 0) {
-                const txt = (el.innerText || el.textContent || "").trim();
-                if (txt && !isGarbage(txt)) {
-                  collected.push({ text: txt, top: r.top, left: r.left });
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+          acceptNode: (node) => {
+            const parent = node.parentElement;
+            if (!parent || isExtensionNode(parent)) return NodeFilter.FILTER_REJECT;
+            const val = (node.nodeValue || "").trim();
+            if (!val || isGarbage(val)) return NodeFilter.FILTER_REJECT;
+            const style = window.getComputedStyle(parent);
+            if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+              return NodeFilter.FILTER_REJECT;
+            }
+            return NodeFilter.FILTER_ACCEPT;
+          }
+        });
+
+        let textNode;
+        while ((textNode = walker.nextNode())) {
+          if (seenNodes.has(textNode)) continue;
+          try {
+            const range = document.createRange();
+            range.selectNodeContents(textNode);
+            const rects = range.getClientRects();
+            for (let i = 0; i < rects.length; i++) {
+              const rawR = rects[i];
+              const adjR = {
+                left: rawR.left + offsetX,
+                right: rawR.right + offsetX,
+                top: rawR.top + offsetY,
+                bottom: rawR.bottom + offsetY,
+                width: rawR.width,
+                height: rawR.height
+              };
+              if (isRectInCrop(adjR)) {
+                seenNodes.add(textNode);
+                const cleanTxt = textNode.nodeValue.replace(/\s+/g, " ").trim();
+                if (cleanTxt && !isGarbage(cleanTxt)) {
+                  collected.push({ text: cleanTxt, top: adjR.top, left: adjR.left });
                 }
+                break;
+              }
+            }
+          } catch (e) {}
+        }
+
+        // Check shadow roots, form inputs, and image alt attributes
+        const extraEls = root.querySelectorAll ? root.querySelectorAll("*") : [];
+        for (const el of extraEls) {
+          if (isExtensionNode(el)) continue;
+          if (el.shadowRoot) {
+            collectFromRoot(el.shadowRoot, offsetX, offsetY);
+          }
+          const tag = el.tagName;
+          if (tag === "IMG" || tag === "INPUT" || tag === "TEXTAREA") {
+            const r = el.getBoundingClientRect();
+            const adjR = {
+              left: r.left + offsetX,
+              right: r.right + offsetX,
+              top: r.top + offsetY,
+              bottom: r.bottom + offsetY,
+              width: r.width,
+              height: r.height
+            };
+            if (isRectInCrop(adjR)) {
+              const txt = (tag === "IMG" ? el.getAttribute("alt") : el.value || "").trim();
+              if (txt && txt.length > 1 && !isGarbage(txt)) {
+                collected.push({ text: txt, top: adjR.top, left: adjR.left });
               }
             }
           }
-        };
-        scanShadowRoots(document.body);
+        }
       } catch (e) {}
-    }
+    };
 
-    // Method 3: Check visible exam iframes (TCS iON, Online Test Players)
+    collectFromRoot(document.body);
+
+    // Same-origin exam iframes (e.g. TCS iON / Online Test Players)
     try {
       const iframes = document.querySelectorAll("iframe");
       for (const iframe of iframes) {
@@ -976,70 +917,12 @@
           try {
             const doc = iframe.contentDocument || iframe.contentWindow?.document;
             if (doc && doc.body) {
-              const bodyTxt = (doc.body.innerText || "").trim();
-              if (bodyTxt && bodyTxt.length > 5) {
-                const subLines = bodyTxt.split("\n").map((l) => l.trim()).filter(Boolean);
-                subLines.forEach((sl, idx) => {
-                  if (!isGarbage(sl)) {
-                    collected.push({ text: sl, top: ifrRect.top + (idx * 18), left: ifrRect.left });
-                  }
-                });
-              }
+              collectFromRoot(doc.body, ifrRect.left, ifrRect.top);
             }
           } catch (e) {}
         }
       }
     } catch (err) {}
-
-    // Method B: TreeWalker through all visible text nodes in the page
-    if (collected.length < 2) {
-      try {
-        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
-          acceptNode: (node) => {
-            const parent = node.parentElement;
-            if (!parent || isExtensionNode(parent)) return NodeFilter.FILTER_REJECT;
-            const val = node.nodeValue.trim();
-            if (!val) return NodeFilter.FILTER_REJECT;
-
-            const style = window.getComputedStyle(parent);
-            if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
-              return NodeFilter.FILTER_REJECT;
-            }
-
-            return NodeFilter.FILTER_ACCEPT;
-          }
-        });
-
-        let textNode;
-        while ((textNode = walker.nextNode())) {
-          try {
-            const range = document.createRange();
-            range.selectNodeContents(textNode);
-            const rects = range.getClientRects();
-
-            for (let i = 0; i < rects.length; i++) {
-              const r = rects[i];
-              if (r.width > 0 && r.height > 0) {
-                const intersects = !(
-                  r.right < cropRect.left - 4 ||
-                  r.left > cropRect.right + 4 ||
-                  r.bottom < cropRect.top - 4 ||
-                  r.top > cropRect.bottom + 4
-                );
-
-                if (intersects) {
-                  const txt = textNode.nodeValue.trim();
-                  if (txt && !/^(cut|snip|solve|gp|\[q\]|next question|explain it|copy)+$/i.test(txt)) {
-                    collected.push({ text: txt, top: r.top, left: r.left });
-                  }
-                  break;
-                }
-              }
-            }
-          } catch (err) {}
-        }
-      } catch (err) {}
-    }
 
     if (collected.length === 0) return "";
 
@@ -1894,7 +1777,7 @@
           syncKaterVisibility(true);
         }
         if (typeof sendResponse === "function") {
-          sendResponse({ ok: true, version: "2.8.32" });
+          sendResponse({ ok: true, version: "2.8.33" });
         }
         return false;
       };

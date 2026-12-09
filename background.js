@@ -1,7 +1,7 @@
 // Background Service Worker - GP AI Exam Solver (v2.8.28)
 // Zero-Key, Zero-Login Real-Time Solver
 
-const GP_SCRIPT_VERSION = "2.8.32";
+const GP_SCRIPT_VERSION = "2.8.33";
 
 function isInjectableUrl(url) {
   if (!url) return false;
@@ -1015,7 +1015,7 @@ function markModelCooldown(key, durationMs = 45000) {
 function getCacheKey(cleanQ, imageBase64) {
   const qPart = (cleanQ || "").toLowerCase().replace(/\s+/g, " ").trim().slice(0, 220);
   const imgPart = imageBase64 ? `${imageBase64.length}:${imageBase64.slice(0, 48)}` : "";
-  return `v2.8.32::${qPart}__${imgPart}`;
+  return `v2.8.33::${qPart}__${imgPart}`;
 }
 
 async function hydratePersistentCache() {
@@ -1178,9 +1178,10 @@ function extractMCQ(rawText) {
 
   const isPureNoise = (l) => {
     if (/^(q(?:uestion)?\.?\s*\d+[\.\:\-]?\s*)$/i.test(l)) return true;
-    if (/\b(clear\s*response|save\s*&\s*next|mark\s*for\s*review|submit\s*test)\b/i.test(l)) return true;
+    if (/\b(clear\s*response|clear\s*answer|save\s*&\s*next|mark\s*for\s*review|submit\s*test)\b/i.test(l)) return true;
+    if (/^[ⓘℹ️×✕✓✔\s]*(this\s+is\s+correct\s+answer|your\s+answer\s+is\s+wrong|correct\s+answer|wrong\s+answer)\b/i.test(l)) return true;
     if (/^(time\s*(left|remaining)?[:\s0-9]*|rrb|ssc|demo|mock|test\s*series|section[:\s\w]*)$/i.test(l)) return true;
-    if (/^\d+\s*mark[s]?(\s+negative[:\s0-9\.]*)?$/i.test(l)) return true;
+    if (/^\(?\d+\s*mark[s]?(\s+negative[:\s0-9\.]*)?\)?$/i.test(l)) return true;
     if (/^negative[:\s0-9\.]*$/i.test(l)) return true;
     return false;
   };
@@ -1642,14 +1643,13 @@ async function callPollinationsText(systemContent, promptText, timeoutMs = 4500)
   return null;
 }
 
-function needsLogicalReasoning(question, isMCQ) {
-  if (isMCQ) return true;
-  return /\b(taller|shorter|older|younger|heavier|lighter|faster|slower|greater|smaller|least|most|shortest|tallest|can't be determined|cannot be determined|not enough|data inadequate|none of these|neither|both|all of|blood|father|mother|sister|brother|uncle|aunt|north|south|east|west|ratio|percent|profit|loss|speed|distance|train|boat|pipe|clock|calendar|series|missing|odd one out|except|incorrect|false|not true)\b/i.test(question || "");
+function needsLogicalReasoning(question) {
+  return /\b(taller|shorter|older|younger|heavier|lighter|faster|slower|greater|smaller|least|most|shortest|tallest|can't be determined|cannot be determined|not enough|data inadequate|none of these|neither|both|all of|blood|father|mother|sister|brother|uncle|aunt|north|south|east|west|ratio|percent|profit|loss|speed|distance|train|boat|pipe|clock|calendar|series|missing|odd one out|except|incorrect|false|not true|calculate|find the value|how many)\b/i.test(question || "");
 }
 
-// Unlimited-Usage Fast Primary + Parallel Backup Race (Uses low reasoning on MCQs/logic so it never guesses!)
+// Unlimited-Usage Fast Primary + Parallel Backup Race (Uses low reasoning on logic/math puzzles, instant on factual MCQs)
 async function solveWithFreeAI(question, isMCQ = false, isExplain = false) {
-  const useReasoning = needsLogicalReasoning(question, isMCQ);
+  const useReasoning = needsLogicalReasoning(question);
 
   const deepThinkingPrompt = isMCQ
     ? `Solve this MCQ accurately using strict logic (do NOT guess).
@@ -1671,12 +1671,13 @@ ${question}`;
   const primaryExtra = useReasoning ? { reasoning: { effort: "low" } } : { reasoning: { enabled: false } };
   const primaryMaxTokens = useReasoning ? 1400 : (isExplain ? 800 : 420);
 
-  // Pass 1: Single fast primary call (0.5s-2s for simple queries, accurate low-effort reasoning for MCQs/logic)
+  const primaryTimeout = useReasoning ? 22000 : 12000;
+  // Pass 1: Single fast primary call (1-2s for factual MCQs/queries, accurate low-effort reasoning for logic/math puzzles)
   const primaryAns = await callKiloTextModel(
     "nvidia/nemotron-3.5-lightning:free",
     systemContent,
     deepThinkingPrompt,
-    18000,
+    primaryTimeout,
     primaryMaxTokens,
     primaryExtra
   );
