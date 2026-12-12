@@ -1,7 +1,7 @@
-// Background Service Worker - GP AI Exam Solver (v2.8.41)
-// Multi-Provider Auto-API (OVHcloud + Kilo AI + Pollinations + Chrome AI + Personal Keys)
+// Background Service Worker - GP AI Exam Solver (v2.8.42)
+// Multi-Provider Auto-API (12 OVHcloud Models + Kilo AI + Pollinations + Chrome AI)
 
-const GP_SCRIPT_VERSION = "2.8.41";
+const GP_SCRIPT_VERSION = "2.8.42";
 
 function isInjectableUrl(url) {
   if (!url) return false;
@@ -1005,6 +1005,7 @@ const MODEL_COOLDOWN_UNTIL = new Map();
 let KILO_PROMO_COOLDOWN_UNTIL = 0;
 let POLLINATIONS_NEXT_READY_AT = 0;
 let AUTO_API_RR_INDEX = 0;
+let AUTO_API_OVH_IDX = 0;
 let cacheHydrated = false;
 
 function isModelReady(key) {
@@ -1022,7 +1023,7 @@ function isKiloPromoReady() {
 function getCacheKey(cleanQ, imageBase64) {
   const qPart = (cleanQ || "").toLowerCase().replace(/\s+/g, " ").trim().slice(0, 220);
   const imgPart = imageBase64 ? `${imageBase64.length}:${imageBase64.slice(0, 48)}` : "";
-  return `v2.8.41::${qPart}__${imgPart}`;
+  return `v2.8.42::${qPart}__${imgPart}`;
 }
 
 async function hydratePersistentCache() {
@@ -1477,7 +1478,7 @@ async function callOVHVisionModel(modelName, b64Data, promptText, timeoutMs = 15
     });
     clearTimeout(timeoutId);
     if (res.status === 429 || res.status === 402) {
-      markModelCooldown(cdKey, 32000);
+      markModelCooldown(cdKey, 60000);
       return null;
     }
     if (res.status === 404 || res.status === 422 || res.status === 400) {
@@ -1676,12 +1677,13 @@ async function callKiloTextModel(modelName, systemContent, promptText, timeoutMs
     });
     clearTimeout(timeoutId);
     if (res.status === 429 || res.status === 402) {
+      const raHeader = res.headers.get("retry-after");
+      const raMs = raHeader && !isNaN(raHeader) ? Math.min(45000, Math.max(5000, Number(raHeader) * 1000)) : 20000;
       const errBody = await res.text().catch(() => "");
       if (/PROMOTION_MODEL_LIMIT_REACHED/i.test(errBody) || res.status === 429) {
-        // Shared anonymous promo burst cooldown — avoid slamming 4 more Kilo models at once!
-        KILO_PROMO_COOLDOWN_UNTIL = Date.now() + 20000;
+        KILO_PROMO_COOLDOWN_UNTIL = Date.now() + raMs;
       }
-      markModelCooldown(modelName, 20000);
+      markModelCooldown(modelName, raMs);
       return null;
     }
     if (res.status === 404 || res.status === 400) {
@@ -1885,7 +1887,7 @@ async function callOVHTextModel(modelName, systemContent, promptText, timeoutMs 
     });
     clearTimeout(timeoutId);
     if (res.status === 429 || res.status === 402) {
-      markModelCooldown(cdKey, 32000);
+      markModelCooldown(cdKey, 60000);
       return null;
     }
     if (res.status === 404 || res.status === 400) {
@@ -1948,25 +1950,40 @@ ${question}`;
   const primaryMaxTokens = useReasoning ? 2600 : (isExplain ? 900 : 500);
   const finalize = (raw) => (isMCQ ? formatAndVerifyMCQAnswer(raw, parsedOptions) : raw);
 
-  const tryOvhModels = [
-    () => callOVHTextModel("DeepSeek-V4.1-Flash-1017", systemContent, deepThinkingPrompt, 14000, 1000),
-    () => callOVHTextModel("gpt-oss-120b", systemContent, deepThinkingPrompt, 15000, 1000),
-    () => callOVHTextModel("Qwen2.5-VL-72B-Instruct", systemContent, deepThinkingPrompt, 12000, 700),
-    () => callOVHTextModel("Meta-Llama-3_3-70B-Instruct", systemContent, deepThinkingPrompt, 12000, 700),
-    () => callOVHTextModel("Qwen3.6-27B", systemContent, deepThinkingPrompt, 15000, 1000)
+  const ovhCatalog = [
+    ["DeepSeek-V4.1-Flash-1017", 13000, 1600],
+    ["Qwen3.8-27B", 12000, 1800],
+    ["Qwen2.5-VL-72B-Instruct", 12000, 800],
+    ["Mistral-Small-3.2-24B-Instruct-2506", 12000, 800],
+    ["nemotron3-omni-30b", 13000, 1800],
+    ["gpt-oss-120b", 14000, 1600],
+    ["Meta-Llama-3_3-70B-Instruct", 12000, 800],
+    ["gpt-oss-20b", 13000, 1600],
+    ["nemotron3-nano-30b", 13000, 1800],
+    ["gemma-4-26b-a4b", 13000, 1800],
+    ["qwen3.6-35b-a3b", 14000, 1800],
+    ["Qwen3.6-27B", 14000, 1800]
   ];
+  const ovhStart = AUTO_API_OVH_IDX++ % ovhCatalog.length;
+  const tryOvhModels = ovhCatalog.map((_, offset) => {
+    const [mName, tMs, maxTok] = ovhCatalog[(ovhStart + offset) % ovhCatalog.length];
+    return () => callOVHTextModel(mName, systemContent, deepThinkingPrompt, tMs, maxTok);
+  });
 
   const tryKiloFast = () =>
     callKiloTextModel("nvidia/nemotron-3.5-lightning:free", systemContent, deepThinkingPrompt, 22000, primaryMaxTokens, primaryExtra);
 
-  const tryKiloBackup = () =>
-    callKiloTextModel("nvidia/nemotron-3.5-super-vl:free", systemContent, deepThinkingPrompt, 9000, 700, { reasoning: { enabled: false } });
+  const tryKiloBackup = async () => {
+    const s = await callKiloTextModel("nvidia/nemotron-3.5-super-vl:free", systemContent, deepThinkingPrompt, 9000, 700, { reasoning: { enabled: false } });
+    if (s) return s;
+    return await callKiloTextModel("nvidia/nemotron-3-ultra-550b-a55b:free", systemContent, deepThinkingPrompt, 15000, 2400, { reasoning: { effort: "low" } });
+  };
 
-  // Alternate primary provider every request (OVHcloud <-> Kilo) to double throughput before hitting any RPM cap!
+  // Alternate primary provider every request (OVHcloud 12-model pool <-> Kilo) so neither hits RPM limits!
   const startWithOVH = (AUTO_API_RR_INDEX++ % 2 === 0) || !isKiloPromoReady();
 
   if (startWithOVH) {
-    for (let i = 0; i < 2; i++) {
+    for (let i = 0; i < 3; i++) {
       const r = await tryOvhModels[i]();
       if (r) return finalize(r);
     }
@@ -1974,7 +1991,7 @@ ${question}`;
       const kr = await tryKiloFast();
       if (kr) return finalize(kr);
     }
-    for (let i = 2; i < tryOvhModels.length; i++) {
+    for (let i = 3; i < tryOvhModels.length; i++) {
       const r = await tryOvhModels[i]();
       if (r) return finalize(r);
     }
@@ -1987,7 +2004,7 @@ ${question}`;
       const kr = await tryKiloFast();
       if (kr) return finalize(kr);
     }
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 5; i++) {
       const r = await tryOvhModels[i]();
       if (r) return finalize(r);
     }
@@ -1995,31 +2012,24 @@ ${question}`;
       const kb = await tryKiloBackup();
       if (kb) return finalize(kb);
     }
-    for (let i = 3; i < tryOvhModels.length; i++) {
+    for (let i = 5; i < tryOvhModels.length; i++) {
       const r = await tryOvhModels[i]();
       if (r) return finalize(r);
     }
   }
 
-  // Dedicated Pollinations fallback (auto-waits up to 25s so it delivers a real answer instead of aborting early!)
-  const pollRes = await callPollinationsText(systemContent, deepThinkingPrompt, 18000, false, 25);
+  // Dedicated Pollinations fallback (full 46s wait ceiling guarantees 1 live reply per 45s even under total lockout!)
+  const pollRes = await callPollinationsText(systemContent, deepThinkingPrompt, 18000, false, 46);
   if (pollRes) return finalize(pollRes);
 
   // On-device Chrome Built-in AI if enabled
   const nanoRes = await callChromeBuiltInAI(systemContent, deepThinkingPrompt);
   if (nanoRes) return finalize(nanoRes);
 
-  // Final cooldown-recovery wait on whichever endpoint clears first
-  const ovhReadyWait = Math.min(
-    ...["DeepSeek-V4.1-Flash-1017", "gpt-oss-120b"].map((m) => Math.max(0, (MODEL_COOLDOWN_UNTIL.get(`ovh:${m}`) || 0) - Date.now()))
-  );
+  // Final cooldown-recovery wait on Kilo if Pollinations also failed
   const kiloWait = Math.max(0, KILO_PROMO_COOLDOWN_UNTIL - Date.now());
-  const bestWait = Math.min(ovhReadyWait, kiloWait > 0 ? kiloWait : 22000);
-  if (bestWait > 0 && bestWait <= 22000) {
-    await new Promise((r) => setTimeout(r, bestWait + 400));
-    MODEL_COOLDOWN_UNTIL.delete("ovh:DeepSeek-V4.1-Flash-1017");
-    const ovhRetry = await callOVHTextModel("DeepSeek-V4.1-Flash-1017", systemContent, deepThinkingPrompt, 14000, 1000);
-    if (ovhRetry) return finalize(ovhRetry);
+  if (kiloWait > 0 && kiloWait <= 28000) {
+    await new Promise((r) => setTimeout(r, kiloWait + 500));
     KILO_PROMO_COOLDOWN_UNTIL = 0;
     MODEL_COOLDOWN_UNTIL.delete("nvidia/nemotron-3.5-lightning:free");
     const kiloRetry = await tryKiloFast();
