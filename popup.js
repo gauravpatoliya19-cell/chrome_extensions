@@ -9,7 +9,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Show active AI mode & last cut image if stored
   statusBadge.className = "status-indicator status-ok";
-  statusBadge.innerHTML = `<span>✓</span><span>Built-in Free AI Active (Auto)</span>`;
+  statusBadge.innerHTML = `<span>✓</span><span>Auto-API Active (Multi-Provider)</span>`;
   chrome.storage.local.get(["gp_api_key", "gp_gemini_key"], (kData) => {
     const k = (kData.gp_api_key || kData.gp_gemini_key || "").trim();
     if (k.length > 16 && !/DEFAULT/i.test(k)) {
