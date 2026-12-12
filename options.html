@@ -153,9 +153,15 @@
     </div>
 
     <div class="form-group">
+      <div id="activeEngineBadge" style="background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; border-radius: 8px; padding: 8px 12px; font-size: 12.5px; font-weight: 600; margin-bottom: 10px;">
+        ✓ Active Engine: Auto-API ON (OVHcloud + Kilo AI + Pollinations)
+      </div>
       <label for="apiKey">Optional Personal API Key(s) — Gemini / Groq / OpenRouter / Kilo</label>
-      <input type="text" id="apiKey" placeholder="Optional: Paste gsk_... (Groq), AIza... (Gemini), or sk-or-... (comma-separated)" />
+      <input type="text" id="apiKey" placeholder="Auto-API is ON (Optional: paste gsk_... / AIza... / sk-or-... key)" />
       <div style="margin-top: 8px; display: flex; flex-wrap: wrap; gap: 8px;">
+        <button type="button" id="useAutoApiBtn" class="btn" style="display: inline-block; width: auto; padding: 7px 14px; font-size: 12px; background: #2563eb;">
+          🤖 Use Auto-API (No Key)
+        </button>
         <a href="https://console.groq.com/keys" target="_blank" rel="noopener" class="btn" style="display: inline-block; width: auto; padding: 7px 14px; font-size: 12px; background: #0f766e; text-decoration: none; text-align: center;">
           ⚡ Free Groq Key (14,400/day)
         </a>
