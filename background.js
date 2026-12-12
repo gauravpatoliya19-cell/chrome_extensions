@@ -1,7 +1,7 @@
 // Background Service Worker - GP AI Exam Solver (v2.8.28)
 // Zero-Key, Zero-Login Real-Time Solver
 
-const GP_SCRIPT_VERSION = "2.8.37";
+const GP_SCRIPT_VERSION = "2.8.38";
 
 function isInjectableUrl(url) {
   if (!url) return false;
@@ -1015,7 +1015,7 @@ function markModelCooldown(key, durationMs = 45000) {
 function getCacheKey(cleanQ, imageBase64) {
   const qPart = (cleanQ || "").toLowerCase().replace(/\s+/g, " ").trim().slice(0, 220);
   const imgPart = imageBase64 ? `${imageBase64.length}:${imageBase64.slice(0, 48)}` : "";
-  return `v2.8.37::${qPart}__${imgPart}`;
+  return `v2.8.38::${qPart}__${imgPart}`;
 }
 
 async function hydratePersistentCache() {
@@ -1129,9 +1129,10 @@ async function handleSolveQuestion(question, imageBase64, pageContext = {}) {
   }
 
   // 5. Fast Parallel AI Solver (Text + Vision/OCR)
-  if (imageBase64 && (!queryToSolve || queryToSolve.length < 15)) {
+  const missingQuestionText = isMCQ && (!parsedMCQ.question || parsedMCQ.question.length < 10);
+  if (imageBase64 && (!queryToSolve || queryToSolve.length < 15 || missingQuestionText)) {
     try {
-      const visionAns = await solveWithVisionOrOCR(imageBase64, cleanQ, pageContext, isExplainRequest);
+      const visionAns = await solveWithVisionOrOCR(imageBase64, cleanQ, pageContext, isExplainRequest, isMCQ ? parsedMCQ.options : []);
       if (visionAns && visionAns.length > 3 && !visionAns.includes("Please upload") && !visionAns.includes("paste the screenshot")) {
         if (cacheKey) setAnswerCache(cacheKey, visionAns);
         return { success: true, answer: visionAns };
@@ -1155,7 +1156,7 @@ async function handleSolveQuestion(question, imageBase64, pageContext = {}) {
 
   if (imageBase64) {
     try {
-      const visionFallback = await solveWithVisionOrOCR(imageBase64, cleanQ, pageContext, isExplainRequest);
+      const visionFallback = await solveWithVisionOrOCR(imageBase64, cleanQ, pageContext, isExplainRequest, isMCQ ? parsedMCQ.options : []);
       if (visionFallback && visionFallback.length > 3 && !visionFallback.includes("Please upload") && !visionFallback.includes("paste the screenshot")) {
         if (cacheKey) setAnswerCache(cacheKey, visionFallback);
         return { success: true, answer: visionFallback };
@@ -1192,18 +1193,23 @@ function extractMCQ(rawText) {
   const rawLines = rawText.split("\n").map((l) => l.trim()).filter((l) => Boolean(l) && !isPureNoise(l));
   if (rawLines.length === 0) return { question: "", options: [] };
 
-  // Merge standalone option markers ("a", "(b)", "c.", "1)") with the following option text (never merge onto a question line)
+  // Merge standalone option markers ("a", "(b)", "૧", "અ", "क") with the following option text (never merge onto a question line)
+  const optCharGroup = "[A-Da-d1-4અબકડકખગઘ૧૨૩૪अआइईबसदकखगघ१२३४]";
+  const standaloneMarkerRe = new RegExp(`^[\\(\\[]?(${optCharGroup})[\\)\\]\\.\\:\\-]?$`);
+
   const isQuestionLine = (s) =>
     s.includes("?") ||
-    /^(q(?:uestion)?\.?\s*\d+\b|which\b|what\b|who\b|where\b|when\b|why\b|how\b|find\b|calculate\b|identify\b|select\b|choose\b|consider\b)/i.test(s);
+    s.includes("？") ||
+    /^(q(?:uestion)?\.?\s*\d+\b|પ્રશ્ન\s*\d+|प्रश्न\s*\d+|which\b|what\b|who\b|where\b|when\b|why\b|how\b|find\b|calculate\b|identify\b|select\b|choose\b|consider\b)/i.test(s) ||
+    /(?:કયું|કયા|કયો|કઈ|કોણ|કોણે|શું|કેટલા|કેમ|निम्नलिखित|कौन|क्या|कब|कहाँ|क्यों|कितने)/.test(s);
 
   const lines = [];
   for (let i = 0; i < rawLines.length; i++) {
-    const markerMatch = rawLines[i].match(/^[\(\[]?([A-Da-d1-4]|[અબકડ])[\)\]\.\:\-]?$/);
+    const markerMatch = rawLines[i].match(standaloneMarkerRe);
     if (
       markerMatch &&
       i + 1 < rawLines.length &&
-      !/^[\(\[]?([A-Da-d1-4]|[અબકડ])[\)\]\.\:\-]?$/.test(rawLines[i + 1]) &&
+      !standaloneMarkerRe.test(rawLines[i + 1]) &&
       !isQuestionLine(rawLines[i + 1])
     ) {
       lines.push(`(${markerMatch[1]}) ${rawLines[i + 1]}`);
@@ -1214,23 +1220,24 @@ function extractMCQ(rawText) {
   }
 
   function matchLineOptions(line) {
-    if (!line || line.includes("?")) return null;
-    // 1. Grid line with 2 or more options: e.g. "(A) 120 m  (B) 180 m"
-    const gridMatches = [...line.matchAll(/(?:\(|\[|\b)([A-Da-d1-4]|[અબકડ])(?:\)|\]|\.|\:)\s*([^\(\)\[\]\n\r]+?)(?=(?:\s*(?:\(|\[|\b)[A-Da-d1-4|અબકડ][\)\.\]\:]|$))/gi)];
+    if (!line || line.includes("?") || line.includes("？")) return null;
+    // 1. Grid line with 2 or more options: e.g. "(A) 120 m  (B) 180 m" or "(અ) ... (બ) ..."
+    const gridRe = new RegExp(`(?:\\(|\\[|\\b)(${optCharGroup})(?:\\)|\\]|\\.|\\:)\\s*([^\\(\\)\\[\\]\\n\\r]+?)(?=(?:\\s*(?:\\(|\\[|\\b)${optCharGroup}[\\)\\.\\]\\:]|$))`, "gi");
+    const gridMatches = [...line.matchAll(gridRe)];
     if (gridMatches.length >= 2) {
       return gridMatches.map((m) => ({ rawLetter: m[1].trim(), text: m[2].trim() }));
     }
 
-    // 2. (A), (1), (a), (i), (અ)
-    let m = line.match(/^\(([A-Da-d1-4]|[ivxIVX]{1,4}|[અબકડ])\)\s*(.+)$/);
+    // 2. (A), (1), (a), (i), (અ), (૧), (अ), (क)
+    let m = line.match(new RegExp(`^\\((${optCharGroup}|[ivxIVX]{1,4})\\)\\s*(.+)$`));
     if (m) return [{ rawLetter: m[1], text: m[2] }];
 
-    // 3. [A], [1], [a]
-    m = line.match(/^\[([A-Da-d1-4]|[ivxIVX]{1,4}|[અબકડ])\]\s*(.+)$/);
+    // 3. [A], [1], [a], [અ]
+    m = line.match(new RegExp(`^\\[(${optCharGroup}|[ivxIVX]{1,4})\\]\\s*(.+)$`));
     if (m) return [{ rawLetter: m[1], text: m[2] }];
 
-    // 4. A., 1., a), 1), I., II.
-    m = line.match(/^([A-Da-d1-4]|[ivxIVX]{1,4}|[અબકડ])[\.\:\-\)]\s*(.+)$/);
+    // 4. A., 1., a), 1), I., II., અ., ૧.
+    m = line.match(new RegExp(`^(${optCharGroup}|[ivxIVX]{1,4})[\\.\\:\\-\\)]\\s*(.+)$`));
     if (m) return [{ rawLetter: m[1], text: m[2] }];
 
     // 5. Option A: / Choice 1:
@@ -1241,8 +1248,8 @@ function extractMCQ(rawText) {
     m = line.match(/^([○⚪●•■\-])\s*(.+)$/);
     if (m) return [{ rawLetter: "", text: m[2] }];
 
-    // 7. Bare single letter prefix (e.g. "a The Hind", "b Actor")
-    m = line.match(/^([A-Da-d])\s+(.+)$/);
+    // 7. Bare single letter prefix (e.g. "a The Hind", "અ ગુજરાત", "૧ 100")
+    m = line.match(new RegExp(`^(${optCharGroup})\\s+(.+)$`));
     if (m) {
       const letUpper = m[1].toUpperCase();
       const rest = m[2].trim();
@@ -1308,16 +1315,22 @@ function extractMCQ(rawText) {
   finalQuestion = finalQuestion.replace(/^(q(?:uestion)?\.?\s*\d+[\.\:\-]?\s*)/i, "").trim();
   finalQuestion = finalQuestion.replace(/\b\d+\s*mark[s]?\b/gi, "").replace(/\bnegative[:\s0-9\.]*\b/gi, "").trim();
 
-  // Normalize option letters to (A), (B), (C), (D)
+  // Normalize option letters to (A), (B), (C), (D) across Latin, Gujarati, and Devanagari markers
+  const rawLettersSet = new Set(finalOptions.map((o) => (o.rawLetter || "").trim()));
+  const isGujKhaSet = rawLettersSet.has("ખ") || rawLettersSet.has("ઘ");
+  const isDevKhaSet = rawLettersSet.has("ख") || rawLettersSet.has("घ");
+
   const normalizedOptions = finalOptions.slice(0, 6).map((opt, idx) => {
     let letter = String.fromCharCode(65 + idx);
-    const r = (opt.rawLetter || "").toUpperCase();
+    const r = (opt.rawLetter || "").trim().toUpperCase();
 
     if (["A", "B", "C", "D"].includes(r)) letter = r;
-    else if (r === "1" || r === "I" || r === "અ") letter = "A";
-    else if (r === "2" || r === "II" || r === "બ") letter = "B";
-    else if (r === "3" || r === "III" || r === "ક") letter = "C";
-    else if (r === "4" || r === "IV" || r === "ડ") letter = "D";
+    else if (["1", "I", "અ", "૧", "अ", "१"].includes(r)) letter = "A";
+    else if (["2", "II", "બ", "ખ", "૨", "आ", "ब", "ख", "२"].includes(r)) letter = "B";
+    else if (["3", "III", "ગ", "૩", "इ", "स", "३"].includes(r)) letter = "C";
+    else if (["4", "IV", "ડ", "ઘ", "૪", "ई", "द", "घ", "४"].includes(r)) letter = "D";
+    else if (r === "ક") letter = isGujKhaSet ? "A" : "C";
+    else if (r === "क") letter = isDevKhaSet ? "A" : "C";
 
     return { letter, text: opt.text };
   });
@@ -1409,19 +1422,20 @@ function solveWithThinkingNLP(queryToSolve, cleanQ, pageContext = {}) {
   return `**AI Solver Timed Out / Busy**\n\nCould not get a live AI answer in time for this question. Please click **Explain it** to retry, or add a free personal Gemini API key in **GP Options** for ultra-fast answers.`;
 }
 
-// Unlimited-Friendly Vision + OCR Rotation (1 call at a time, avoids burning quotas)
-async function solveWithVisionOrOCR(imageBase64, textHint = "", pageContext = {}, isExplain = false) {
+// Unlimited-Friendly Vision + OCR Rotation (skips Latin-only OCR on non-English pages!)
+async function solveWithVisionOrOCR(imageBase64, textHint = "", pageContext = {}, isExplain = false, parsedOptions = []) {
   if (!imageBase64 || imageBase64.length < 50) return null;
 
   const b64Data = imageBase64.startsWith("data:") ? imageBase64 : `data:image/jpeg;base64,${imageBase64}`;
-  const maxTokens = isExplain ? 900 : 450;
+  const maxTokens = isExplain ? 1100 : 600;
+  const hasNonAsciiHint = /[^\x00-\x7F]/.test(textHint || "");
 
-  const promptText = `You are GP, a fast, accurate exam solver. Look at the image carefully.
-- If MCQ options exist: output **(Letter) Option Text** in bold first, then 1-2 short sentences of working.
-- If no options exist: output the **Direct Answer** in bold first, then brief step-by-step solution (do NOT invent option letters).
-- Support English, Gujarati, and Hindi fluently.`;
+  const promptText = `You are GP, an accurate multilingual exam solver (supports English, Gujarati, Hindi, Marathi, Bengali, Tamil, Telugu, etc.).
+Look closely at the image and read every word accurately in its original language.
+- If MCQ options exist: first write "Fact:" (1-2 sentences in the SAME language as the question verifying the answer), then write "Answer: **(Letter) Exact Option Text**".
+- If no options exist: output the **Direct Answer** in bold first in the SAME language as the question, followed by a brief step-by-step solution (do NOT invent option letters).`;
 
-  const callVisionModel = async (modelName, timeoutMs = 10000, extraBody = {}) => {
+  const callVisionModel = async (modelName, timeoutMs = 35000, extraBody = {}) => {
     if (!isModelReady(modelName)) return null;
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
@@ -1455,7 +1469,7 @@ async function solveWithVisionOrOCR(imageBase64, textHint = "", pageContext = {}
         const data = await res.json();
         const ans = data.choices?.[0]?.message?.content?.trim();
         if (ans && ans.length > 3 && !ans.includes("Please upload") && !ans.includes("Please share") && !ans.includes("paste the screenshot")) {
-          return ans;
+          return parsedOptions.length >= 2 ? formatAndVerifyMCQAnswer(ans, parsedOptions) : ans;
         }
       } else if (res.status >= 500) {
         markModelCooldown(modelName, 20000);
@@ -1467,14 +1481,17 @@ async function solveWithVisionOrOCR(imageBase64, textHint = "", pageContext = {}
     return null;
   };
 
-  // Run OCR (if healthy) in parallel with Vision so a blocked OCR host never delays Vision!
+  // Run OCR only for Latin/ASCII pages (OCR.Space Engine 2 garbles Gujarati/Hindi/Indic scripts!)
   const raceBranches = [];
 
-  if (isModelReady("ocr-space")) {
+  if (!hasNonAsciiHint && isModelReady("ocr-space")) {
     raceBranches.push(
       (async () => {
         const ocrText = await runFreeOCR(b64Data, 5000);
-        if (!ocrText || ocrText.length <= 5) throw new Error("OCR empty");
+        if (!ocrText || ocrText.length <= 8) throw new Error("OCR empty");
+        // Reject garbled symbol soup if OCR misread a non-English script
+        const letterCount = (ocrText.match(/\p{L}/gu) || []).length;
+        if (letterCount < ocrText.length * 0.4) throw new Error("OCR garbled");
         const parsed = extractMCQ(ocrText);
         const isMCQ = parsed.options && parsed.options.length >= 2;
         const qToSolve = isMCQ
@@ -1490,9 +1507,9 @@ async function solveWithVisionOrOCR(imageBase64, textHint = "", pageContext = {}
   }
 
   raceBranches.push(
-    callVisionModel("nvidia/nemotron-3.5-super-vl:free", 30000, { reasoning: { enabled: false } })
+    callVisionModel("nvidia/nemotron-3.5-super-vl:free", 35000, { reasoning: { enabled: false } })
       .then((ans) => (ans ? ans : Promise.reject(new Error("empty")))),
-    callVisionModel("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", 30000, {})
+    callVisionModel("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", 35000, {})
       .then((ans) => (ans ? ans : Promise.reject(new Error("empty"))))
   );
 
@@ -1631,7 +1648,7 @@ async function callPollinationsText(systemContent, promptText, timeoutMs = 4500)
 
 function needsLogicalReasoning(question, isMCQ = false) {
   if (isMCQ) return true;
-  if (/[\u0A80-\u0AFF\u0900-\u097F]/.test(question || "")) return true;
+  if (/[^\x00-\x7F]/.test(question || "")) return true;
   return /\b(taller|shorter|older|younger|heavier|lighter|faster|slower|greater|smaller|least|most|shortest|tallest|can't be determined|cannot be determined|not enough|data inadequate|none of these|neither|both|all of|blood|father|mother|sister|brother|uncle|aunt|north|south|east|west|ratio|percent|profit|loss|speed|distance|train|boat|pipe|clock|calendar|series|missing|odd one out|except|incorrect|false|not true|calculate|find the value|how many)\b/i.test(question || "");
 }
 
@@ -1639,8 +1656,8 @@ function formatAndVerifyMCQAnswer(rawAnswer, parsedOptions = []) {
   if (!rawAnswer) return rawAnswer;
   const trimmed = rawAnswer.trim();
 
-  const ansMatch = trimmed.match(/(?:^|\n)\s*(?:\*\*)?(?:Final\s+|Correct\s+)?Answer\s*:\s*(.+?)(?:\n|$)/i);
-  const factMatch = trimmed.match(/(?:^|\n)\s*(?:\*\*)?(?:Fact|Explanation|Analysis|Reasoning)\s*:\s*([\s\S]*?)(?=(?:\n\s*(?:\*\*)?(?:Final\s+|Correct\s+)?Answer\s*:)|$)/i);
+  const ansMatch = trimmed.match(/(?:^|\n)\s*\*{0,2}(?:Final\s+|Correct\s+)?(?:Answer|જવાબ|उत्तर)\*{0,2}\s*:\s*(.+?)(?:\n|$)/i);
+  const factMatch = trimmed.match(/(?:^|\n)\s*\*{0,2}(?:Fact|Explanation|Analysis|Reasoning|સમજૂતી|स्पष्टीकरण)\*{0,2}\s*:\s*([\s\S]*?)(?=(?:\n\s*\*{0,2}(?:Final\s+|Correct\s+)?(?:Answer|જવાબ|उत्तर)\*{0,2}\s*:)|$)/i);
 
   let answerLine = ansMatch ? ansMatch[1].trim() : "";
   let explanation = factMatch ? factMatch[1].trim() : "";
@@ -1650,8 +1667,8 @@ function formatAndVerifyMCQAnswer(rawAnswer, parsedOptions = []) {
   if (!answerLine) {
     const lines = trimmed.split("\n").map((l) => l.trim()).filter(Boolean);
     const lastLine = lines[lines.length - 1] || "";
-    const lastClean = lastLine.replace(/\*\*/g, "").replace(/^(?:option|choice|correct answer|answer)\s*[:\-]?\s*/i, "").trim();
-    if (/^\(?[A-Fa-f]\)?[\.\:\)]?\s+/.test(lastClean) || /^\([A-Fa-f]\)$/.test(lastClean)) {
+    const lastClean = lastLine.replace(/\*\*/g, "").replace(/^(?:option|choice|correct answer|answer|જવાબ|उत्तर)\s*[:\-]?\s*/i, "").trim();
+    if (/^\(?[A-Fa-f1-4અબકડ૧૨૩૪अआइईबसदकखगघ१२३४]\)?[\.\:\)]?\s+/.test(lastClean) || /^\([A-Fa-f1-4અબકડ૧૨૩૪]\)$/.test(lastClean)) {
       answerLine = lastLine;
       matchedSpanToRemove = lastLine;
       if (lines.length > 1) {
@@ -1666,10 +1683,19 @@ function formatAndVerifyMCQAnswer(rawAnswer, parsedOptions = []) {
 
   const cleanAns = answerLine
     .replace(/\*\*/g, "")
-    .replace(/^(?:the\s+correct\s+answer\s+is|correct\s+answer|option|choice)\s*[:\-]?\s*/i, "")
+    .replace(/^(?:the\s+correct\s+answer\s+is|correct\s+answer|option|choice|જવાબ|उत्तर)\s*[:\-]?\s*/i, "")
     .trim();
-  const letterTextMatch = cleanAns.match(/^\(?([A-Fa-f])\)?[\.\:\)]?\s*(.*)$/);
-  let chosenLetter = letterTextMatch ? letterTextMatch[1].toUpperCase() : "";
+  const letterTextMatch = cleanAns.match(/^[\(\[]?([A-Fa-f1-4અબકડ૧૨૩૪अआइईबसदकखगघ१२३४])[\)\]\.\:\-]?\s*(.*)$/);
+  const mapAnyMarkerToLetter = (raw) => {
+    const u = (raw || "").trim().toUpperCase();
+    if (["A", "B", "C", "D", "E", "F"].includes(u)) return u;
+    if (["1", "અ", "૧", "अ", "१"].includes(u)) return "A";
+    if (["2", "બ", "ખ", "૨", "आ", "ब", "ख", "२"].includes(u)) return "B";
+    if (["3", "ક", "ગ", "૩", "इ", "स", "ग", "३"].includes(u)) return "C";
+    if (["4", "ડ", "ઘ", "૪", "ई", "द", "घ", "४"].includes(u)) return "D";
+    return u;
+  };
+  let chosenLetter = letterTextMatch ? mapAnyMarkerToLetter(letterTextMatch[1]) : "";
   let chosenText = letterTextMatch ? letterTextMatch[2].trim() : cleanAns;
 
   if (Array.isArray(parsedOptions) && parsedOptions.length >= 2) {
@@ -1716,37 +1742,36 @@ function formatAndVerifyMCQAnswer(rawAnswer, parsedOptions = []) {
   if (!explanation && matchedSpanToRemove) {
     explanation = trimmed.replace(matchedSpanToRemove, "").trim();
   }
-  explanation = explanation.replace(/(?:^|\n)\s*(?:\*\*)?(?:Fact|Explanation|Analysis|Reasoning)\s*:\s*(?:\*\*)?\s*/gi, "\n").trim();
+  explanation = explanation.replace(/(?:^|\n)\s*\*{0,2}(?:Fact|Explanation|Analysis|Reasoning|સમજૂતી|स्पष्टीकरण)\*{0,2}\s*:\s*\*{0,2}\s*/gi, "\n").trim();
 
   return explanation ? `${header}\n\n${explanation}` : header;
 }
 
 // Unlimited-Usage Fast Primary + Parallel Backup Race
-// Uses low-effort reasoning on all MCQs/logic/Gujarati/Hindi so tricky exam questions don't guess wrong!
+// Uses low-effort reasoning on all MCQs/logic/non-English languages so tricky questions never guess wrong!
 async function solveWithFreeAI(question, isMCQ = false, isExplain = false, parsedOptions = []) {
   const useReasoning = needsLogicalReasoning(question, isMCQ);
 
   const deepThinkingPrompt = isMCQ
-    ? `Analyze carefully and verify ALL options word-for-word before choosing (do NOT guess on the first token).
+    ? `Analyze carefully in the question's original language and verify ALL options word-for-word before choosing.
 RULES:
-1. Check negative words (NOT, EXCEPT, FALSE), exact language vs script pairs, and unit conversions.
-2. NEVER assume any unstated comparison (if A > B and A > C, B vs C is unknown — choose "Can't be determined" / "Data inadequate" if listed).
-3. First write "Fact:" with 1-2 short sentences verifying the exact fact and comparing the options.
-4. Then write "Answer: **(Letter) Exact Option Text**" copying the exact matching option letter and exact text.
-Support English, Gujarati, and Hindi.
+1. Understand the exact meaning in the question's language (Gujarati, Hindi, Marathi, Bengali, Tamil, English, etc.). Watch negative words (નથી, નહીં, સિવાય, NOT, EXCEPT, नहीं, सिवाय).
+2. NEVER assume any unstated comparison (if A > B and A > C, B vs C is unknown — choose "Can't be determined" / "નક્કી કરી શકાય નહીં" if listed).
+3. Write "Fact:" with ONE brief sentence (concise English or native script) verifying the answer.
+4. Write "Answer: **(Letter) Exact Option Text**" copying the exact matching option letter and exact text verbatim.
 
 ${question}`
-    : `Solve directly and accurately. State the **Direct Answer** in bold first (do NOT invent option letters A/B/C/D), followed by a concise explanation${isExplain ? " with clear steps" : ""}. Support English/Gujarati/Hindi.
+    : `Solve directly and accurately (understands Gujarati, Hindi, English, and all languages). State the **Direct Answer** in bold first (do NOT invent option letters A/B/C/D), followed by a concise explanation${isExplain ? " with clear steps" : ""}.
 
 ${question}`;
 
   const systemContent = isMCQ
-    ? 'You are GP, an exact exam solver. Always write "Fact: <1-2 sentences verifying each option>" FIRST, then "Answer: **(Letter) Exact Option Text**". Never guess a letter before verifying the options.'
-    : "You are GP, a fast academic AI assistant. Output the **Direct Answer** in bold first, then a concise explanation.";
+    ? 'You are GP, an exact multilingual exam solver (Gujarati, Hindi, English, and all world languages). Write "Fact: <1 concise sentence>" FIRST, then "Answer: **(Letter) Exact Option Text**" verbatim.'
+    : "You are GP, a fast multilingual academic AI assistant. Output the **Direct Answer** in bold first, then a concise explanation.";
 
   const primaryExtra = useReasoning ? { reasoning: { effort: "low" } } : { reasoning: { enabled: false } };
-  const primaryMaxTokens = useReasoning ? 1400 : (isExplain ? 800 : 450);
-  const primaryTimeout = useReasoning ? 22000 : 12000;
+  const primaryMaxTokens = useReasoning ? 1200 : (isExplain ? 800 : 450);
+  const primaryTimeout = useReasoning ? 18000 : 12000;
 
   const finalize = (raw) => (isMCQ ? formatAndVerifyMCQAnswer(raw, parsedOptions) : raw);
 
@@ -1761,12 +1786,12 @@ ${question}`;
   );
   if (primaryAns) return finalize(primaryAns);
 
-  // Pass 2: Parallel race of fast backups (super-vl non-reasoning is ~2.2s!)
+  // Pass 2: Parallel race of backups (super-vl & kilo-auto handle multilingual accurately)
   const backupCalls = [
-    callKiloTextModel("nvidia/nemotron-3.5-super-vl:free", systemContent, deepThinkingPrompt, 12000, 500, { reasoning: { enabled: false } }),
-    callKiloTextModel("kilo-auto/free", systemContent, deepThinkingPrompt, 20000, 1200, {}),
-    callKiloTextModel("google/gemma-4-31b-it:free", systemContent, deepThinkingPrompt, 15000, 500, {}),
-    callKiloTextModel("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", systemContent, deepThinkingPrompt, 22000, 1200, {}),
+    callKiloTextModel("nvidia/nemotron-3.5-super-vl:free", systemContent, deepThinkingPrompt, 25000, 600, { reasoning: { enabled: false } }),
+    callKiloTextModel("kilo-auto/free", systemContent, deepThinkingPrompt, 24000, 1400, {}),
+    callKiloTextModel("google/gemma-4-31b-it:free", systemContent, deepThinkingPrompt, 15000, 600, {}),
+    callKiloTextModel("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", systemContent, deepThinkingPrompt, 24000, 1400, {}),
     callPollinationsText(systemContent, deepThinkingPrompt, 18000)
   ].map((p) => p.then((ans) => (ans ? ans : Promise.reject(new Error("empty")))));
 
