@@ -7,9 +7,15 @@ document.addEventListener("DOMContentLoaded", () => {
   const lastCutBox = document.getElementById("lastCutBox");
   const lastCutImg = document.getElementById("lastCutImg");
 
-  // Show status & last cut image if stored
+  // Show active AI mode & last cut image if stored
   statusBadge.className = "status-indicator status-ok";
-  statusBadge.innerHTML = `<span>✓</span><span>Default Auto-Key Active (Ready)</span>`;
+  statusBadge.innerHTML = `<span>✓</span><span>Built-in Free AI Active (Auto)</span>`;
+  chrome.storage.local.get(["gp_api_key", "gp_gemini_key"], (kData) => {
+    const k = (kData.gp_api_key || kData.gp_gemini_key || "").trim();
+    if (k.length > 16 && !/DEFAULT/i.test(k)) {
+      statusBadge.innerHTML = `<span>⚡</span><span>Personal Fast Key Active</span>`;
+    }
+  });
 
   chrome.storage.local.get(["gp_last_cut_image"], (localData) => {
     if (localData.gp_last_cut_image) {

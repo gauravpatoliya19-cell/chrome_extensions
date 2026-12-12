@@ -1,7 +1,7 @@
-// Background Service Worker - GP AI Exam Solver (v2.8.28)
-// Zero-Key, Zero-Login Real-Time Solver
+// Background Service Worker - GP AI Exam Solver (v2.8.40)
+// Zero-Key, Zero-Login Real-Time Solver + Unlimited Personal Key Support
 
-const GP_SCRIPT_VERSION = "2.8.39";
+const GP_SCRIPT_VERSION = "2.8.40";
 
 function isInjectableUrl(url) {
   if (!url) return false;
@@ -1002,6 +1002,8 @@ const EXAM_KNOWLEDGE_BASE = [
 const ANSWER_CACHE = new Map();
 const MAX_CACHE_ENTRIES = 60;
 const MODEL_COOLDOWN_UNTIL = new Map();
+let KILO_PROMO_COOLDOWN_UNTIL = 0;
+let POLLINATIONS_NEXT_READY_AT = 0;
 let cacheHydrated = false;
 
 function isModelReady(key) {
@@ -1012,10 +1014,14 @@ function markModelCooldown(key, durationMs = 45000) {
   MODEL_COOLDOWN_UNTIL.set(key, Date.now() + durationMs);
 }
 
+function isKiloPromoReady() {
+  return Date.now() >= KILO_PROMO_COOLDOWN_UNTIL;
+}
+
 function getCacheKey(cleanQ, imageBase64) {
   const qPart = (cleanQ || "").toLowerCase().replace(/\s+/g, " ").trim().slice(0, 220);
   const imgPart = imageBase64 ? `${imageBase64.length}:${imageBase64.slice(0, 48)}` : "";
-  return `v2.8.39::${qPart}__${imgPart}`;
+  return `v2.8.40::${qPart}__${imgPart}`;
 }
 
 async function hydratePersistentCache() {
@@ -1071,7 +1077,7 @@ async function handleSolveQuestion(question, imageBase64, pageContext = {}) {
     }
   }
 
-  // 3. Check for user-provided Gemini API key
+  // 3. Prepare MCQ structure once, then try user-provided Personal Key(s) if configured (Gemini, Groq, OpenRouter, Kilo)
   const data = await new Promise((resolve) => {
     chrome.storage.sync.get(["gp_api_key", "gp_model"], (syncData) => {
       chrome.storage.local.get(["gp_api_key", "gp_model", "gp_gemini_key"], (localData) => {
@@ -1080,22 +1086,6 @@ async function handleSolveQuestion(question, imageBase64, pageContext = {}) {
     });
   });
 
-  const apiKey = (data.gp_api_key || data.gp_gemini_key || "").trim();
-  const model = data.gp_model || "gemini-2.0-flash";
-
-  if (apiKey && apiKey.length > 35 && !apiKey.includes("DEFAULT")) {
-    try {
-      const res = await solveWithGeminiAPI(cleanQ, imageBase64, apiKey, model, isExplainRequest);
-      if (res && res.success && res.answer) {
-        if (cacheKey) setAnswerCache(cacheKey, res.answer);
-        return res;
-      }
-    } catch (e) {
-      console.warn("Cloud Gemini attempt error:", e);
-    }
-  }
-
-  // 4. Instant High-Confidence Local Knowledge Base Pre-check (0.001s)
   const parsedMCQ = extractMCQ(cleanQ);
   let queryToSolve = cleanQ;
   const isMCQ = parsedMCQ.options && parsedMCQ.options.length >= 2;
@@ -1104,6 +1094,34 @@ async function handleSolveQuestion(question, imageBase64, pageContext = {}) {
     queryToSolve = `${parsedMCQ.question}\n${parsedMCQ.options.map((o) => `(${o.letter}) ${o.text}`).join("\n")}`;
   }
 
+  const rawKeyStr = (data.gp_api_key || data.gp_gemini_key || "").trim();
+  const model = data.gp_model || "gemini-2.0-flash";
+  const personalKeys = rawKeyStr
+    .split(/[\s,;]+/)
+    .map((k) => k.trim())
+    .filter((k) => k.length > 16 && !/DEFAULT/i.test(k));
+
+  if (personalKeys.length > 0) {
+    try {
+      const res = await solveWithPersonalKeys(
+        queryToSolve || cleanQ,
+        imageBase64,
+        personalKeys,
+        model,
+        isExplainRequest,
+        isMCQ,
+        parsedMCQ.options
+      );
+      if (res && res.success && res.answer) {
+        if (cacheKey) setAnswerCache(cacheKey, res.answer);
+        return res;
+      }
+    } catch (e) {
+      console.warn("Personal API key attempt error:", e);
+    }
+  }
+
+  // 4. Instant High-Confidence Local Knowledge Base Pre-check (0.001s)
   const hasNegationOrStatements = /\b(not|except|incorrect|false|other than|apart from|wrong|neither|world|earth)\b/i.test(cleanQ) || /\b1[\.\)]\s+.+\b2[\.\)]\s+/s.test(cleanQ);
   if (!isExplainRequest && !hasNegationOrStatements && cleanQ && cleanQ.length > 4) {
     const normCheck = (isMCQ ? parsedMCQ.question : cleanQ).toLowerCase();
@@ -1128,9 +1146,12 @@ async function handleSolveQuestion(question, imageBase64, pageContext = {}) {
     }
   }
 
-  // 5. Fast Parallel AI Solver (Text + Vision/OCR)
+  // 5. Quota-Conserving Sequential AI Solver (Text & Vision, zero burst 429)
   const missingQuestionText = isMCQ && (!parsedMCQ.question || parsedMCQ.question.length < 10);
+  let triedVision = false;
+
   if (imageBase64 && (!queryToSolve || queryToSolve.length < 15 || missingQuestionText)) {
+    triedVision = true;
     try {
       const visionAns = await solveWithVisionOrOCR(imageBase64, cleanQ, pageContext, isExplainRequest, isMCQ ? parsedMCQ.options : []);
       if (visionAns && visionAns.length > 3 && !visionAns.includes("Please upload") && !visionAns.includes("paste the screenshot")) {
@@ -1154,7 +1175,7 @@ async function handleSolveQuestion(question, imageBase64, pageContext = {}) {
     }
   }
 
-  if (imageBase64) {
+  if (imageBase64 && !triedVision) {
     try {
       const visionFallback = await solveWithVisionOrOCR(imageBase64, cleanQ, pageContext, isExplainRequest, isMCQ ? parsedMCQ.options : []);
       if (visionFallback && visionFallback.length > 3 && !visionFallback.includes("Please upload") && !visionFallback.includes("paste the screenshot")) {
@@ -1419,33 +1440,31 @@ function solveWithThinkingNLP(queryToSolve, cleanQ, pageContext = {}) {
     return mathAttempt;
   }
 
-  return `**AI Solver Timed Out / Busy**\n\nCould not get a live AI answer in time for this question. Please click **Explain it** to retry, or add a free personal Gemini API key in **GP Options** for ultra-fast answers.`;
+  const waitLeftSec = Math.max(
+    isKiloPromoReady() ? 0 : Math.ceil((KILO_PROMO_COOLDOWN_UNTIL - Date.now()) / 1000),
+    Date.now() < POLLINATIONS_NEXT_READY_AT ? Math.ceil((POLLINATIONS_NEXT_READY_AT - Date.now()) / 1000) : 0
+  );
+  const waitHint = waitLeftSec > 0 ? ` (~${waitLeftSec}s cooldown)` : "";
+  return `**Live AI Busy / Free Quota Cooling Down${waitHint}**\n\nFree shared AI endpoints are temporarily rate-limited on this network. Please click **Explain it** in a few seconds to retry, or paste a free personal **Groq (14,400/day)** or **Gemini** API key in **GP Options** for instant unlimited answers.`;
 }
 
-// Staggered Hedged Vision + OCR (skips Latin-only OCR on non-English pages, never cuts Vision short)
+// Quota-Conserving Vision + OCR (sequential single-flight: avoids 429 burst spikes)
 async function solveWithVisionOrOCR(imageBase64, textHint = "", pageContext = {}, isExplain = false, parsedOptions = []) {
   if (!imageBase64 || imageBase64.length < 50) return null;
 
   const b64Data = imageBase64.startsWith("data:") ? imageBase64 : `data:image/jpeg;base64,${imageBase64}`;
   const maxTokens = isExplain ? 1100 : 600;
   const hasNonAsciiHint = /[^\x00-\x7F]/.test(textHint || "");
+  const hintBlock = textHint && textHint.trim().length > 2 ? `\nExtracted page text hint (verify against image):\n${textHint.trim().slice(0, 800)}` : "";
 
   const promptText = `You are GP, an accurate multilingual exam solver (supports English, Gujarati, Hindi, Marathi, Bengali, Tamil, Telugu, etc.).
 Look closely at the image and read every word accurately in its original language.
 - If MCQ options exist: first write "Fact:" (1 concise sentence verifying the answer), then write "Answer: **(Letter) Exact Option Text**".
-- If no options exist: output the **Direct Answer** in bold first in the SAME language as the question, followed by a brief step-by-step solution (do NOT invent option letters).`;
+- If no options exist: output the **Direct Answer** in bold first in the SAME language as the question, followed by a brief step-by-step solution (do NOT invent option letters).${hintBlock}`;
 
-  const controllers = [];
-  const abortAll = () => {
-    for (const c of controllers) {
-      try { c.abort(); } catch (e) {}
-    }
-  };
-
-  const callVisionModel = async (modelName, timeoutMs = 45000, extraBody = {}, customMaxTokens = null) => {
-    if (!isModelReady(modelName)) return null;
+  const callVisionModel = async (modelName, timeoutMs = 28000, extraBody = {}, customMaxTokens = null) => {
+    if (!isKiloPromoReady() || !isModelReady(modelName)) return null;
     const controller = new AbortController();
-    controllers.push(controller);
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const res = await fetch("https://ai-gateway.kilo.ai/api/v1/chat/completions", {
@@ -1470,7 +1489,15 @@ Look closely at the image and read every word accurately in its original languag
       });
       clearTimeout(timeoutId);
       if (res.status === 429 || res.status === 402) {
-        markModelCooldown(modelName, 45000);
+        const errBody = await res.text().catch(() => "");
+        if (/PROMOTION_MODEL_LIMIT_REACHED/i.test(errBody) || res.status === 429) {
+          KILO_PROMO_COOLDOWN_UNTIL = Date.now() + 20000;
+        }
+        markModelCooldown(modelName, 25000);
+        return null;
+      }
+      if (res.status === 404 || res.status === 422) {
+        markModelCooldown(modelName, 30000);
         return null;
       }
       if (res.ok) {
@@ -1491,66 +1518,36 @@ Look closely at the image and read every word accurately in its original languag
     return null;
   };
 
-  return await new Promise((resolve) => {
-    let settled = false;
-    let activeCount = 0;
-    const timers = [];
+  // 1. Primary Vision model (single clean call -> ~6s on real JPEGs, zero burst)
+  const superVlAns = await callVisionModel("nvidia/nemotron-3.5-super-vl:free", 25000, { reasoning: { enabled: false } });
+  if (superVlAns) return superVlAns;
 
-    const finish = (val) => {
-      if (settled) return;
-      settled = true;
-      timers.forEach((t) => clearTimeout(t));
-      abortAll();
-      resolve(val || null);
-    };
+  // 2. Secondary Vision model (only if primary failed and Kilo is ready)
+  if (isKiloPromoReady()) {
+    const nanoAns = await callVisionModel("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", 30000, {}, 1400);
+    if (nanoAns) return nanoAns;
+  }
 
-    const track = (promise) => {
-      activeCount++;
-      Promise.resolve(promise)
-        .then((res) => {
-          if (res && !settled) finish(res);
-        })
-        .catch(() => {})
-        .finally(() => {
-          activeCount--;
-          if (activeCount <= 0 && !settled) {
-            finish(null);
-          }
-        });
-    };
-
-    if (!hasNonAsciiHint && isModelReady("ocr-space")) {
-      track(
-        (async () => {
-          const ocrText = await runFreeOCR(b64Data, 5000);
-          if (!ocrText || ocrText.length <= 8) return null;
-          const letterCount = (ocrText.match(/\p{L}/gu) || []).length;
-          if (letterCount < ocrText.length * 0.4) return null;
-          const parsed = extractMCQ(ocrText);
-          const isMCQ = parsed.options && parsed.options.length >= 2;
-          const qToSolve = isMCQ
-            ? `${parsed.question}\n${parsed.options.map((o) => `(${o.letter}) ${o.text}`).join("\n")}`
-            : ocrText;
-          const aiAns = await solveWithFreeAI(qToSolve, isMCQ, isExplain, parsed.options);
-          if (aiAns && aiAns.length > 3 && !aiAns.includes("Please upload") && !aiAns.includes("paste the screenshot")) {
-            return aiAns;
-          }
-          return null;
-        })()
-      );
-    }
-
-    track(callVisionModel("nvidia/nemotron-3.5-super-vl:free", 45000, { reasoning: { enabled: false } }));
-
-    // Hedge secondary vision model at 6s if primary hasn't answered yet
-    timers.push(
-      setTimeout(() => {
-        if (!settled) {
-          track(callVisionModel("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", 40000, {}, 1400));
+  // 3. OCR -> Text AI fallback for Latin/English crops when Vision models are unavailable
+  if (!hasNonAsciiHint && isModelReady("ocr-space")) {
+    const ocrText = await runFreeOCR(b64Data, 6000);
+    if (ocrText && ocrText.length > 8) {
+      const letterCount = (ocrText.match(/\p{L}/gu) || []).length;
+      if (letterCount >= ocrText.length * 0.4) {
+        const parsed = extractMCQ(ocrText);
+        const isMCQ = parsed.options && parsed.options.length >= 2;
+        const qToSolve = isMCQ
+          ? `${parsed.question}\n${parsed.options.map((o) => `(${o.letter}) ${o.text}`).join("\n")}`
+          : ocrText;
+        const aiAns = await solveWithFreeAI(qToSolve, isMCQ, isExplain, parsed.options);
+        if (aiAns && aiAns.length > 3 && !aiAns.includes("Please upload") && !aiAns.includes("paste the screenshot")) {
+          return aiAns;
         }
-      }, 6000)
-    );
-  });
+      }
+    }
+  }
+
+  return null;
 }
 
 // Free Cloud OCR Engine with Rate-Limit & Network Cooldown
@@ -1595,11 +1592,10 @@ async function runFreeOCR(b64DataUrl, timeoutMs = 5000) {
   return null;
 }
 
-// Helper to call a single Kilo AI model with automatic 429/402 cooldown rotation & abort tracking
-async function callKiloTextModel(modelName, systemContent, promptText, timeoutMs = 35000, maxTokens = 450, extraBody = {}, externalControllers = null) {
-  if (!isModelReady(modelName)) return null;
+// Helper to call a single Kilo AI model with automatic 429 promo-burst detection
+async function callKiloTextModel(modelName, systemContent, promptText, timeoutMs = 25000, maxTokens = 450, extraBody = {}) {
+  if (!isKiloPromoReady() || !isModelReady(modelName)) return null;
   const controller = new AbortController();
-  if (externalControllers) externalControllers.push(controller);
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch("https://ai-gateway.kilo.ai/api/v1/chat/completions", {
@@ -1619,11 +1615,16 @@ async function callKiloTextModel(modelName, systemContent, promptText, timeoutMs
     });
     clearTimeout(timeoutId);
     if (res.status === 429 || res.status === 402) {
-      markModelCooldown(modelName, modelName.includes("lightning") ? 15000 : 45000);
+      const errBody = await res.text().catch(() => "");
+      if (/PROMOTION_MODEL_LIMIT_REACHED/i.test(errBody) || res.status === 429) {
+        // Shared anonymous promo burst cooldown — avoid slamming 4 more Kilo models at once!
+        KILO_PROMO_COOLDOWN_UNTIL = Date.now() + 20000;
+      }
+      markModelCooldown(modelName, 20000);
       return null;
     }
-    if (res.status === 400) {
-      markModelCooldown(modelName, 30000);
+    if (res.status === 404 || res.status === 400) {
+      markModelCooldown(modelName, res.status === 404 ? 300000 : 30000);
       return null;
     }
     if (res.ok) {
@@ -1644,10 +1645,19 @@ async function callKiloTextModel(modelName, systemContent, promptText, timeoutMs
   return null;
 }
 
-async function callPollinationsText(systemContent, promptText, timeoutMs = 20000, externalControllers = null) {
-  if (!isModelReady("pollinations")) return null;
+// Pollinations Fallback with 45s bucket tracking & smart auto-wait
+async function callPollinationsText(systemContent, promptText, timeoutMs = 16000, isRetry = false, maxWaitSec = 14) {
+  const now = Date.now();
+  if (now < POLLINATIONS_NEXT_READY_AT) {
+    const waitMs = POLLINATIONS_NEXT_READY_AT - now;
+    if (waitMs <= maxWaitSec * 1000) {
+      await new Promise((r) => setTimeout(r, waitMs));
+    } else {
+      return null;
+    }
+  }
+
   const controller = new AbortController();
-  if (externalControllers) externalControllers.push(controller);
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch("https://text.pollinations.ai/", {
@@ -1664,11 +1674,19 @@ async function callPollinationsText(systemContent, promptText, timeoutMs = 20000
     });
     clearTimeout(timeoutId);
     if (res.status === 402 || res.status === 429) {
-      markModelCooldown("pollinations", 45000);
+      const errText = await res.text().catch(() => "");
+      const m = errText.match(/(?:wait|retry after)\s+(\d+)\s*s/i);
+      const waitSec = m ? parseInt(m[1], 10) : 20;
+      POLLINATIONS_NEXT_READY_AT = Date.now() + (waitSec + 1) * 1000;
+      if (!isRetry && waitSec >= 1 && waitSec <= maxWaitSec) {
+        await new Promise((r) => setTimeout(r, (waitSec + 1) * 1000));
+        return await callPollinationsText(systemContent, promptText, timeoutMs, true, maxWaitSec);
+      }
       return null;
     }
     if (res.ok) {
       const text = await res.text();
+      POLLINATIONS_NEXT_READY_AT = Date.now() + 46000;
       if (text && text.trim().length > 0 && !text.includes("Payment Required") && !text.includes("Free limit reached") && !text.includes("budget")) {
         return text.trim();
       }
@@ -1676,7 +1694,7 @@ async function callPollinationsText(systemContent, promptText, timeoutMs = 20000
   } catch (e) {
     clearTimeout(timeoutId);
     if (e?.name !== "AbortError") {
-      markModelCooldown("pollinations", 20000);
+      markModelCooldown("pollinations", 15000);
     }
   }
   return null;
@@ -1783,8 +1801,8 @@ function formatAndVerifyMCQAnswer(rawAnswer, parsedOptions = []) {
   return explanation ? `${header}\n\n${explanation}` : header;
 }
 
-// Unlimited-Usage Fast Primary + Parallel Backup Race
-// Uses low-effort reasoning on all MCQs/logic/non-English languages so tricky questions never guess wrong!
+// Quota-Conserving Sequential AI Chain + Smart Cooldown Auto-Wait
+// Never fires multi-model bursts on Kilo (prevents PROMOTION_MODEL_LIMIT_REACHED 429!)
 async function solveWithFreeAI(question, isMCQ = false, isExplain = false, parsedOptions = []) {
   const useReasoning = needsLogicalReasoning(question, isMCQ);
 
@@ -1806,110 +1824,68 @@ ${question}`;
     : "You are GP, a fast multilingual academic AI assistant. Output the **Direct Answer** in bold first, then a concise explanation.";
 
   const primaryExtra = useReasoning ? { reasoning: { effort: "low" } } : { reasoning: { enabled: false } };
-  const primaryMaxTokens = useReasoning ? 1200 : (isExplain ? 800 : 450);
+  const primaryMaxTokens = useReasoning ? 2600 : (isExplain ? 900 : 500);
 
   const finalize = (raw) => (isMCQ ? formatAndVerifyMCQAnswer(raw, parsedOptions) : raw);
 
-  // Staggered Hedged Execution:
-  // 1) Normal fast response (<6.5s) makes ONLY 1 API call (preserves unlimited quota!)
-  // 2) If primary is slow (>6.5s) or errors early, backups automatically join in parallel without waiting 18s first!
-  const controllers = [];
-  const abortAll = () => {
-    for (const c of controllers) {
-      try { c.abort(); } catch (e) {}
-    }
-  };
-
-  const hedgedResult = await new Promise((resolve) => {
-    let settled = false;
-    let activeCount = 0;
-    let tier1Started = false;
-    let tier2Started = false;
-    const timers = [];
-
-    const finish = (val) => {
-      if (settled) return;
-      settled = true;
-      timers.forEach((t) => clearTimeout(t));
-      abortAll();
-      resolve(val || null);
-    };
-
-    const track = (promise) => {
-      activeCount++;
-      Promise.resolve(promise)
-        .then((res) => {
-          if (res && !settled) finish(res);
-        })
-        .catch(() => {})
-        .finally(() => {
-          activeCount--;
-          if (activeCount <= 0 && !settled) {
-            finish(null);
-          }
-        });
-    };
-
-    const startTier1Backups = () => {
-      if (settled || tier1Started) return;
-      tier1Started = true;
-      track(callKiloTextModel("nvidia/nemotron-3.5-super-vl:free", systemContent, deepThinkingPrompt, 30000, 600, { reasoning: { enabled: false } }, controllers));
-      track(callKiloTextModel("google/gemma-4-31b-it:free", systemContent, deepThinkingPrompt, 20000, 600, {}, controllers));
-    };
-
-    const startTier2Backups = () => {
-      if (settled || tier2Started) return;
-      tier2Started = true;
-      track(callKiloTextModel("kilo-auto/free", systemContent, deepThinkingPrompt, 30000, 1400, {}, controllers));
-      track(callKiloTextModel("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", systemContent, deepThinkingPrompt, 30000, 1400, {}, controllers));
-      track(callPollinationsText(systemContent, deepThinkingPrompt, 20000, controllers));
-    };
-
-    // Launch primary immediately (generous 35s ceiling so slow spikes still complete!)
-    activeCount++;
-    callKiloTextModel(
+  // 1. Primary (ONLY 1 API call -> fast ~2-14s even for deep logic, keeps unlimited quota clean!)
+  if (isKiloPromoReady()) {
+    const primaryRes = await callKiloTextModel(
       "nvidia/nemotron-3.5-lightning:free",
       systemContent,
       deepThinkingPrompt,
-      35000,
+      25000,
       primaryMaxTokens,
-      primaryExtra,
-      controllers
-    )
-      .then((res) => {
-        if (res && !settled) {
-          finish(res);
-        } else if (!settled) {
-          // Primary failed early (e.g. 429): start backups immediately without waiting!
-          startTier1Backups();
-          startTier2Backups();
-        }
-      })
-      .catch(() => {
-        if (!settled) {
-          startTier1Backups();
-          startTier2Backups();
-        }
-      })
-      .finally(() => {
-        activeCount--;
-        if (activeCount <= 0 && !settled) finish(null);
-      });
+      primaryExtra
+    );
+    if (primaryRes) return finalize(primaryRes);
+  }
 
-    // Hedge Tier 1 at 6.5s and Tier 2 at 12s if primary is still waiting
-    timers.push(setTimeout(startTier1Backups, 6500));
-    timers.push(setTimeout(startTier2Backups, 12000));
-  });
+  // 2. Fast Sequential Kilo fallback (tight 9s ceiling so hung models never drag total time to 90s!)
+  if (isKiloPromoReady()) {
+    const superRes = await callKiloTextModel(
+      "nvidia/nemotron-3.5-super-vl:free",
+      systemContent,
+      deepThinkingPrompt,
+      9000,
+      700,
+      { reasoning: { enabled: false } }
+    );
+    if (superRes) return finalize(superRes);
+  }
 
-  if (hedgedResult) return finalize(hedgedResult);
+  // 3. Dedicated Pollinations fallback (reserved purely for fallback + auto-waits if <= 14s!)
+  const pollRes = await callPollinationsText(systemContent, deepThinkingPrompt, 16000, false, 14);
+  if (pollRes) return finalize(pollRes);
 
-  // Final burst recovery if every model hit transient cooldown
+  // 4. Secondary accurate Kilo fallback (15s ceiling)
+  if (isKiloPromoReady()) {
+    const ultraRes = await callKiloTextModel(
+      "nvidia/nemotron-3-ultra-550b-a55b:free",
+      systemContent,
+      deepThinkingPrompt,
+      15000,
+      2400,
+      { reasoning: { effort: "low" } }
+    );
+    if (ultraRes) return finalize(ultraRes);
+  }
+
+  // 5. Final cooldown-recovery retry on Kilo if a brief wait remains (<= 14s)
+  const kiloWaitMs = KILO_PROMO_COOLDOWN_UNTIL - Date.now();
+  if (kiloWaitMs > 0 && kiloWaitMs <= 14000) {
+    await new Promise((r) => setTimeout(r, kiloWaitMs + 500));
+  } else if (kiloWaitMs > 14000) {
+    await new Promise((r) => setTimeout(r, 4000));
+  }
+
+  KILO_PROMO_COOLDOWN_UNTIL = 0;
   MODEL_COOLDOWN_UNTIL.clear();
   const retryPrimary = await callKiloTextModel(
     "nvidia/nemotron-3.5-lightning:free",
     systemContent,
     deepThinkingPrompt,
-    25000,
+    18000,
     primaryMaxTokens,
     primaryExtra
   );
@@ -1918,14 +1894,94 @@ ${question}`;
   return null;
 }
 
+// Multi-Provider Personal Key Router (100% Unlimited Speed: Gemini AIza..., Groq gsk_..., OpenRouter sk-or-..., Kilo)
+async function solveWithPersonalKeys(question, imageBase64, keys, preferredModel, isExplain = false, isMCQ = false, parsedOptions = []) {
+  const finalize = (raw) => (isMCQ ? formatAndVerifyMCQAnswer(raw, parsedOptions) : raw);
+  const systemContent = isMCQ
+    ? 'You are GP, an exact multilingual exam solver (Gujarati, Hindi, English, and all world languages). Write "Fact: <1 concise sentence>" FIRST, then "Answer: **(Letter) Exact Option Text**" verbatim.'
+    : "You are GP, a fast multilingual academic AI assistant. Output the **Direct Answer** in bold first, then a concise explanation.";
+  const userPrompt = isMCQ
+    ? `Verify ALL options word-for-word in the question's original language (watch negative words like NOT/નથી/સિવાય). First write "Fact: <1 concise sentence>", then "Answer: **(Letter) Exact Option Text**" verbatim.\n\n${question}`
+    : `${question && question.trim().length > 0 ? question : "Solve the question shown in the attached image."}\nState the **Direct Answer** in bold first, followed by a concise ${isExplain ? "step-by-step" : "1-2 sentence"} explanation.`;
+
+  const callOpenAICompatKey = async (url, key, modelName, extraHeaders = {}) => {
+    const controller = new AbortController();
+    const tid = setTimeout(() => controller.abort(), 25000);
+    try {
+      const userContent = imageBase64 && imageBase64.length > 50
+        ? [
+            { type: "text", text: userPrompt },
+            {
+              type: "image_url",
+              image_url: { url: imageBase64.startsWith("data:") ? imageBase64 : `data:image/jpeg;base64,${imageBase64}` }
+            }
+          ]
+        : userPrompt;
+
+      const res = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${key}`,
+          ...extraHeaders
+        },
+        signal: controller.signal,
+        body: JSON.stringify({
+          model: modelName,
+          max_tokens: isExplain ? 900 : 500,
+          temperature: 0.1,
+          messages: [
+            { role: "system", content: systemContent },
+            { role: "user", content: userContent }
+          ]
+        })
+      });
+      clearTimeout(tid);
+      if (!res.ok) return null;
+      const data = await res.json();
+      const ans = data.choices?.[0]?.message?.content?.trim();
+      return ans || null;
+    } catch (e) {
+      clearTimeout(tid);
+      return null;
+    }
+  };
+
+  for (const key of keys) {
+    if (key.startsWith("gsk_")) {
+      const groqModel = imageBase64 && imageBase64.length > 50
+        ? "meta-llama/llama-4-scout-17b-16e-instruct"
+        : "llama-3.3-70b-versatile";
+      const ans = await callOpenAICompatKey("https://api.groq.com/openai/v1/chat/completions", key, groqModel);
+      if (ans) return { success: true, answer: finalize(ans) };
+    } else if (key.startsWith("sk-or-")) {
+      const ans = await callOpenAICompatKey("https://openrouter.ai/api/v1/chat/completions", key, "openrouter/free");
+      if (ans) return { success: true, answer: finalize(ans) };
+    } else if (key.startsWith("AIza")) {
+      for (const gm of [...new Set([preferredModel || "gemini-2.0-flash", "gemini-2.5-flash", "gemini-2.0-flash"])]) {
+        const res = await solveWithGeminiAPI(userPrompt, imageBase64, key, gm, isExplain);
+        if (res && res.success && res.answer) {
+          return { success: true, answer: finalize(res.answer) };
+        }
+      }
+    } else {
+      const kiloModel = imageBase64 && imageBase64.length > 50
+        ? "nvidia/nemotron-3.5-super-vl:free"
+        : "nvidia/nemotron-3.5-lightning:free";
+      const ans = await callOpenAICompatKey("https://ai-gateway.kilo.ai/api/v1/chat/completions", key, kiloModel);
+      if (ans) return { success: true, answer: finalize(ans) };
+    }
+  }
+  return { success: false, error: "Personal API keys failed or exceeded quota." };
+}
+
 // Optional Cloud Gemini (Vision + Text) with fast timeout
 async function solveWithGeminiAPI(question, imageBase64, apiKey, model, isExplain = false) {
   const parts = [];
 
-  const promptText = `State the DIRECT ACCURATE FINAL ANSWER first in bold (e.g. **(b) Option Text** or **42**).
-Follow with a concise ${isExplain ? "step-by-step" : "1-2 sentence"} explanation.
-Question:
-${question && question.trim().length > 0 ? question : "Solve the question shown in the attached image."}`;
+  const promptText = question && question.trim().length > 0
+    ? question
+    : `State the DIRECT ACCURATE FINAL ANSWER first in bold (e.g. **(b) Option Text** or **42**). Follow with a concise ${isExplain ? "step-by-step" : "1-2 sentence"} explanation for the question in the image.`;
 
   parts.push({ text: promptText });
 
@@ -1950,7 +2006,7 @@ ${question && question.trim().length > 0 ? question : "Solve the question shown 
       body: JSON.stringify({
         contents: [{ parts }],
         generationConfig: {
-          maxOutputTokens: isExplain ? 450 : 220,
+          maxOutputTokens: isExplain ? 650 : 350,
           temperature: 0.1
         }
       })

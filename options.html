@@ -148,29 +148,32 @@
     </div>
 
     <div class="fast-banner" style="background: #ecfdf5; border-color: #a7f3d0; color: #065f46;">
-      ✓ <strong>Default Auto-Key Enabled (No Manual Setup Needed):</strong><br/>
-      Gemini Free Model is automatically configured and active by default. You can use GP immediately without entering any key manually!
+      ✓ <strong>Built-in Free AI Enabled (Zero Setup Required):</strong><br/>
+      GP works immediately out of the box. For <strong>unlimited 0.4s speed</strong> without shared-IP cooldowns, paste a 100% free personal <strong>Groq (14,400 req/day)</strong>, <strong>Gemini</strong>, or <strong>OpenRouter</strong> key below (comma-separated multiple keys supported!).
     </div>
 
     <div class="form-group">
-      <label for="apiKey">Gemini API Key (Default Auto-Key Active)</label>
-      <input type="password" id="apiKey" value="AIzaSy-DEFAULT-AUTO-GEMINI-FREE" />
-      <div style="margin-top: 8px;">
+      <label for="apiKey">Optional Personal API Key(s) — Gemini / Groq / OpenRouter / Kilo</label>
+      <input type="text" id="apiKey" placeholder="Optional: Paste gsk_... (Groq), AIza... (Gemini), or sk-or-... (comma-separated)" />
+      <div style="margin-top: 8px; display: flex; flex-wrap: wrap; gap: 8px;">
+        <a href="https://console.groq.com/keys" target="_blank" rel="noopener" class="btn" style="display: inline-block; width: auto; padding: 7px 14px; font-size: 12px; background: #0f766e; text-decoration: none; text-align: center;">
+          ⚡ Free Groq Key (14,400/day)
+        </a>
         <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener" class="btn" style="display: inline-block; width: auto; padding: 7px 14px; font-size: 12px; background: #059669; text-decoration: none; text-align: center;">
-          🔑 1-Click: Open Google AI Studio to Copy Free Key
+          🔑 Free Gemini Key (AI Studio)
         </a>
       </div>
       <div class="help-text">
-        The default auto key is already set and working. If you wish to use your own personal Google AI Studio key, you can paste it above anytime.
+        Leave blank to use GP's built-in free AI automatically, or add your own free key(s) for zero rate-limit delays during continuous exams.
       </div>
     </div>
 
     <div class="form-group">
-      <label for="modelSelect">AI Model</label>
+      <label for="modelSelect">Preferred Gemini Model (used with AIza... keys)</label>
       <select id="modelSelect">
-        <option value="gemini-2.0-flash" selected>Gemini 2.0 Flash (Recommended - Fastest & Free)</option>
+        <option value="gemini-2.5-flash" selected>Gemini 2.5 Flash (Recommended - Fastest & Free)</option>
+        <option value="gemini-2.0-flash">Gemini 2.0 Flash (Free)</option>
         <option value="gemini-1.5-flash">Gemini 1.5 Flash (Free)</option>
-        <option value="gemini-1.5-pro">Gemini 1.5 Pro (Free)</option>
       </select>
     </div>
 
