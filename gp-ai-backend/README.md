@@ -2,15 +2,10 @@
 
 Free serverless AI proxy for the **GP Chrome Extension** so Chrome Web Store users never need to enter personal API keys in the browser extension.
 
-## Option 1: Deploy on Vercel (Recommended - 1 Minute)
-1. Go to **[vercel.com/new](https://vercel.com/new)** and import `gauravpatoliya19-cell/chrome_extensions`.
-2. Set **Root Directory** to `gp-ai-backend` and Framework Preset to **Other**.
-3. Click **Deploy**.
-4. *(For 0.4s zero-limit speed)* In Vercel **Project Settings -> Environment Variables**, add:
-   - `GROQ_API_KEY` (Free 14,400 req/day from `https://console.groq.com/keys`)
-   - `GEMINI_API_KEY` (Free from `https://aistudio.google.com/app/apikey`)
-   - *(Optional)* `GP_ACCESS_SECRET`
-5. Redeploy once, then copy your `https://your-project.vercel.app` URL into **GP Extension -> Settings -> Own Vercel / Cloudflare AI Backend URL**.
+## Option 1: 1-Click Deploy on Vercel (Recommended - 30 Seconds)
+1. Click this pre-filled link: **[Deploy `gp-ai-backend` on Vercel](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fgauravpatoliya19-cell%2Fchrome_extensions&root-directory=gp-ai-backend&project-name=gp-ai-backend&env=GROQ_API_KEY,GEMINI_API_KEY)** (or open [vercel.com/new](https://vercel.com/new) -> import `chrome_extensions` -> set **Root Directory** = `gp-ai-backend`).
+2. Add your free **`GROQ_API_KEY`** (14,400 req/day from `https://console.groq.com/keys`) and/or **`GEMINI_API_KEY`** (from `https://aistudio.google.com/app/apikey`) when prompted -> click **Deploy**.
+3. Copy your deployed `https://...vercel.app` URL into **GP Settings -> Own Vercel / Cloudflare Worker Backend URL**, click **🩺 Test Backend** and **Save Settings**.
 
 ## Option 2: Deploy on Cloudflare Workers (Free Plan)
 1. Open **Cloudflare Dashboard -> Workers & Pages -> Create -> Create Worker**.
