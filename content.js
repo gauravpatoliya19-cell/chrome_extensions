@@ -1156,9 +1156,17 @@
           return;
         }
 
-        if (autoRetryAttempt < 2 && /Live AI Busy \/ Free Quota Cooling Down/i.test(response.answer)) {
+        if (autoRetryAttempt < 2 && /Live AI Busy/i.test(response.answer)) {
           const retryDelay = autoRetryAttempt === 0 ? 7000 : 12000;
-          renderAnswer(response.answer + `\n\n*Auto-retrying automatically in ${retryDelay / 1000}s (attempt ${autoRetryAttempt + 1}/2)...*`);
+          const answerBlockEl = activeModal.querySelector("#gp-answer-text");
+          if (answerBlockEl) {
+            answerBlockEl.innerHTML = `
+              <div class="gp-loader-container">
+                <div class="gp-spinner"></div>
+                <div>GP is thinking... (retrying in ${retryDelay / 1000}s)</div>
+              </div>
+            `;
+          }
           setTimeout(() => {
             if (seqId === solveSequenceId && activeModal && activeModal.style.display !== "none") {
               openModalAndSolve(cleanQ, lastImageBase64, lastImageDataUrl, autoRetryAttempt + 1);
@@ -1198,7 +1206,7 @@
         <div class="gp-qai-brand">
           <div class="gp-qai-logo"></div>
           <span>GP</span>
-          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.45</span>
+          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.46</span>
         </div>
 
         <div class="gp-qai-drag-handle" id="gp-drag-dots-handle" title="Drag to move in all directions">
@@ -1801,7 +1809,7 @@
           syncKaterVisibility(true);
         }
         if (typeof sendResponse === "function") {
-          sendResponse({ ok: true, version: "2.8.45" });
+          sendResponse({ ok: true, version: "2.8.46" });
         }
         return false;
       };

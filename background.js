@@ -1,7 +1,7 @@
-// Background Service Worker - GP AI Exam Solver (v2.8.45)
+// Background Service Worker - GP AI Exam Solver (v2.8.46)
 // Multi-Provider Auto-API (12 OVHcloud Text + 7 OVH Vision + Kilo AI + Pollinations + Chrome AI)
 
-const GP_SCRIPT_VERSION = "2.8.45";
+const GP_SCRIPT_VERSION = "2.8.46";
 
 function isInjectableUrl(url) {
   if (!url) return false;
@@ -1031,7 +1031,7 @@ function isKiloPromoReady() {
 function getCacheKey(cleanQ, imageBase64) {
   const qPart = (cleanQ || "").toLowerCase().replace(/\s+/g, " ").trim().slice(0, 220);
   const imgPart = imageBase64 ? `${imageBase64.length}:${imageBase64.slice(0, 48)}` : "";
-  return `v2.8.45::${qPart}__${imgPart}`;
+  return `v2.8.46::${qPart}__${imgPart}`;
 }
 
 async function hydratePersistentCache() {
@@ -1457,9 +1457,8 @@ function solveWithThinkingNLP(queryToSolve, cleanQ, pageContext = {}) {
     isKiloPromoReady() ? 0 : Math.ceil((KILO_PROMO_COOLDOWN_UNTIL - Date.now()) / 1000),
     Date.now() < POLLINATIONS_NEXT_READY_AT ? Math.ceil((POLLINATIONS_NEXT_READY_AT - Date.now()) / 1000) : 0
   );
-  const waitHint = waitLeftSec > 0 ? ` (~${waitLeftSec}s cooldown)` : "";
-  const traceHint = LAST_SOLVE_TRACE.length > 0 ? `\n\nStatus: \`${LAST_SOLVE_TRACE.slice(-5).join(" | ")}\`` : "";
-  return `**Live AI Busy / Free Quota Cooling Down${waitHint}**\n\nAll Auto-API providers (OVHcloud, Kilo AI, Pollinations) could not reply right now. Retrying automatically — or click **Explain it** / add a free **Groq (14,400/day)** key in **GP Options**.${traceHint}`;
+  const waitHint = waitLeftSec > 0 ? ` (~${waitLeftSec}s)` : "";
+  return `**Live AI Busy${waitHint}**\n\nPlease click **Explain it** to retry, or add a free **Groq (14,400/day)** key in **GP Options** for instant zero-wait answers.`;
 }
 
 // Official Keyless OVHcloud Vision Model
@@ -1639,16 +1638,22 @@ Look closely at the image and read every word accurately in its original languag
     }
   }
 
-  // Vision Cooldown Recovery Wait: wait for earliest OVH Vision bucket (or 8s) and retry cleanly!
-  const ovhVisWaits = ovhVisCatalog.map(([m]) => Math.max(0, (MODEL_COOLDOWN_UNTIL.get(`ovh:${m}`) || 0) - Date.now()));
-  const positiveWaits = ovhVisWaits.filter((w) => w > 0);
-  const bestVisWait = positiveWaits.length > 0 ? Math.min(28000, Math.min(...positiveWaits)) : 8000;
-  await new Promise((r) => setTimeout(r, bestVisWait + 400));
+  // Silent 7s + 12s Vision Cooldown Recovery (retries Kilo + all 7 OVH models ordered by oldest cooldown first)
+  for (const waitMs of [7000, 12000]) {
+    await new Promise((r) => setTimeout(r, waitMs));
+    KILO_PROMO_COOLDOWN_UNTIL = 0;
+    MODEL_COOLDOWN_UNTIL.delete("nvidia/nemotron-3.5-super-vl:free");
+    const kiloRetry = await callKiloVisionModel("nvidia/nemotron-3.5-super-vl:free", 12000, { reasoning: { enabled: false } });
+    if (kiloRetry) return finalizeVis(kiloRetry);
 
-  for (const [mName, tMs, mTok] of ovhVisCatalog.slice(0, 3)) {
-    MODEL_COOLDOWN_UNTIL.delete(`ovh:${mName}`);
-    const retryAns = await callOVHVisionModel(mName, b64Data, promptText, tMs, mTok);
-    if (retryAns) return finalizeVis(retryAns);
+    const sortedOvh = [...ovhVisCatalog].sort(
+      (a, b) => (MODEL_COOLDOWN_UNTIL.get(`ovh:${a[0]}`) || 0) - (MODEL_COOLDOWN_UNTIL.get(`ovh:${b[0]}`) || 0)
+    );
+    for (const [mName, tMs, mTok] of sortedOvh) {
+      MODEL_COOLDOWN_UNTIL.delete(`ovh:${mName}`);
+      const retryAns = await callOVHVisionModel(mName, b64Data, promptText, tMs, mTok);
+      if (retryAns) return finalizeVis(retryAns);
+    }
   }
 
   return null;
