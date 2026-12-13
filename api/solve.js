@@ -29,7 +29,7 @@ async function fetchWithTimeout(url, options, timeoutMs = 15000) {
   }
 }
 
-async function callOpenAICompat(url, model, messages, maxTokens = 900, apiKey = "", extraBody = {}, timeoutMs = 15000) {
+async function callOpenAICompat(url, model, messages, maxTokens = 900, apiKey = "", extraBody = {}, timeoutMs = 15000, statusOut = null) {
   const headers = { "Content-Type": "application/json" };
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
   try {
@@ -48,11 +48,15 @@ async function callOpenAICompat(url, model, messages, maxTokens = 900, apiKey = 
       },
       timeoutMs
     );
-    if (!res.ok) return null;
+    if (!res.ok) {
+      if (statusOut) statusOut.push(`${model.slice(0, 12)}:${res.status}`);
+      return null;
+    }
     const data = await res.json();
     const content = data?.choices?.[0]?.message?.content?.trim();
     return content && content.length > 1 ? content : null;
   } catch (err) {
+    if (statusOut) statusOut.push(`${model.slice(0, 12)}:err`);
     console.error(`[gp-ai-backend] ${model} failed:`, err?.message || err);
     return null;
   }
@@ -161,6 +165,7 @@ export async function POST(request) {
   const geminiKeys = parseKeys(process.env.GEMINI_API_KEYS || process.env.GEMINI_API_KEY);
   const openrouterKeys = parseKeys(process.env.OPENROUTER_API_KEY);
   const kiloKeys = parseKeys(process.env.KILO_API_KEY);
+  const keyErrors = [];
 
   // 1. Server-Managed Keys (Zero wait, hidden securely on Vercel!)
   if (needVisionFirst) {
@@ -189,7 +194,10 @@ export async function POST(request) {
         "meta-llama/llama-4-scout-17b-16e-instruct",
         visMessages,
         900,
-        key
+        key,
+        {},
+        15000,
+        keyErrors
       );
       if (ans) return Response.json({ success: true, answer: ans, provider: "groq:vision" }, { status: 200, headers: CORS_HEADERS });
     }
@@ -204,7 +212,10 @@ export async function POST(request) {
         "llama-3.3-70b-versatile",
         textMessages,
         isExplain ? 1000 : 600,
-        key
+        key,
+        {},
+        15000,
+        keyErrors
       );
       if (ans) return Response.json({ success: true, answer: ans, provider: "groq:llama-3.3-70b" }, { status: 200, headers: CORS_HEADERS });
     }
@@ -286,7 +297,7 @@ Look closely at the image and read every word accurately in its original languag
     for (let i = 0; i < 3; i++) {
       const [m, tok] = ovhTextModels[(start + i) % ovhTextModels.length];
       const ans = await callOpenAICompat("https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions", m, textMessages, tok, "", {}, 12000);
-      if (ans) return Response.json({ success: true, answer: ans, provider: `ovh:${m}` }, { status: 200, headers: CORS_HEADERS });
+      if (ans) return Response.json({ success: true, answer: ans, provider: `ovh:${m}`, keyErrors }, { status: 200, headers: CORS_HEADERS });
     }
     if (preferOvh) {
       const kiloAns = await callOpenAICompat(

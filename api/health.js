@@ -27,7 +27,9 @@ export async function GET() {
       service: "gp-ai-backend",
       configuredKeys: {
         groq: groq.length,
+        groqPrefixOk: groq.some((k) => k.startsWith("gsk_")),
         gemini: gemini.length,
+        geminiPrefixOk: gemini.some((k) => k.startsWith("AIza")),
         openrouter: openrouter.length,
         kilo: kilo.length
       },
