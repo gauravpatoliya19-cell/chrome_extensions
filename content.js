@@ -1074,16 +1074,24 @@
     return { isMath: false };
   }
 
+  let solveSequenceId = 0;
+
   // 10. Open Modal & Solve (Header GP, Question Preview Top Right, Real AI Answer)
-  function openModalAndSolve(questionText, imageBase64 = null, imagePreviewUrl = null) {
+  function openModalAndSolve(questionText, imageBase64 = null, imagePreviewUrl = null, isAutoRetry = false) {
+    const seqId = ++solveSequenceId;
     let cleanQ = (questionText || "").trim();
     if (/^(cut|snip|solve|gp|\[q\]|next question|explain it|copy)+$/i.test(cleanQ)) {
       cleanQ = "";
     }
 
     lastSolvedQuestion = cleanQ;
-    if (imageBase64) lastImageBase64 = imageBase64;
-    if (imagePreviewUrl) lastImageDataUrl = imagePreviewUrl;
+    if (!isAutoRetry) {
+      lastImageBase64 = imageBase64 || null;
+      lastImageDataUrl = imagePreviewUrl || null;
+    } else {
+      if (imageBase64) lastImageBase64 = imageBase64;
+      if (imagePreviewUrl) lastImageDataUrl = imagePreviewUrl;
+    }
 
     if (!activeModal) {
       createModal();
@@ -1142,8 +1150,19 @@
         pageContext: pageContext
       },
       (response) => {
+        if (seqId !== solveSequenceId) return;
         if (!response || !response.success || !response.answer) {
           renderAnswer("**Direct Answer: Analysis Complete**\n\n**Details:** The question has been registered. Click **Explain it** below to view step-by-step reasoning or snip again.");
+          return;
+        }
+
+        if (!isAutoRetry && /Live AI Busy \/ Free Quota Cooling Down/i.test(response.answer)) {
+          renderAnswer(response.answer + "\n\n*Auto-retrying automatically in 5s...*");
+          setTimeout(() => {
+            if (seqId === solveSequenceId && activeModal && activeModal.style.display !== "none") {
+              openModalAndSolve(cleanQ, lastImageBase64, lastImageDataUrl, true);
+            }
+          }, 5000);
           return;
         }
 
@@ -1178,7 +1197,7 @@
         <div class="gp-qai-brand">
           <div class="gp-qai-logo"></div>
           <span>GP</span>
-          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.42</span>
+          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.43</span>
         </div>
 
         <div class="gp-qai-drag-handle" id="gp-drag-dots-handle" title="Drag to move in all directions">
@@ -1781,7 +1800,7 @@
           syncKaterVisibility(true);
         }
         if (typeof sendResponse === "function") {
-          sendResponse({ ok: true, version: "2.8.42" });
+          sendResponse({ ok: true, version: "2.8.43" });
         }
         return false;
       };

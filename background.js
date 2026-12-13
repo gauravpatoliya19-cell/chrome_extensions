@@ -1,7 +1,7 @@
-// Background Service Worker - GP AI Exam Solver (v2.8.42)
-// Multi-Provider Auto-API (12 OVHcloud Models + Kilo AI + Pollinations + Chrome AI)
+// Background Service Worker - GP AI Exam Solver (v2.8.43)
+// Multi-Provider Auto-API (12 OVHcloud Models + 4 OVH Vision + Kilo AI + Pollinations + Chrome AI)
 
-const GP_SCRIPT_VERSION = "2.8.42";
+const GP_SCRIPT_VERSION = "2.8.43";
 
 function isInjectableUrl(url) {
   if (!url) return false;
@@ -1006,7 +1006,14 @@ let KILO_PROMO_COOLDOWN_UNTIL = 0;
 let POLLINATIONS_NEXT_READY_AT = 0;
 let AUTO_API_RR_INDEX = 0;
 let AUTO_API_OVH_IDX = 0;
+let LAST_SOLVE_TRACE = [];
 let cacheHydrated = false;
+
+function recordTrace(entry) {
+  if (!entry) return;
+  LAST_SOLVE_TRACE.push(entry);
+  if (LAST_SOLVE_TRACE.length > 8) LAST_SOLVE_TRACE.shift();
+}
 
 function isModelReady(key) {
   return Date.now() >= (MODEL_COOLDOWN_UNTIL.get(key) || 0);
@@ -1023,7 +1030,7 @@ function isKiloPromoReady() {
 function getCacheKey(cleanQ, imageBase64) {
   const qPart = (cleanQ || "").toLowerCase().replace(/\s+/g, " ").trim().slice(0, 220);
   const imgPart = imageBase64 ? `${imageBase64.length}:${imageBase64.slice(0, 48)}` : "";
-  return `v2.8.42::${qPart}__${imgPart}`;
+  return `v2.8.43::${qPart}__${imgPart}`;
 }
 
 async function hydratePersistentCache() {
@@ -1057,6 +1064,7 @@ function setAnswerCache(key, answer) {
 }
 
 async function handleSolveQuestion(question, imageBase64, pageContext = {}) {
+  LAST_SOLVE_TRACE = [];
   // 1. Filter out button labels and accidental noise
   let cleanQ = (question || "").trim();
   if (/^(cut|snip|solve|gp|\[q\]|✂️|next question|explain it|copy)+$/i.test(cleanQ)) {
@@ -1149,23 +1157,25 @@ async function handleSolveQuestion(question, imageBase64, pageContext = {}) {
   }
 
   // 5. Quota-Conserving Sequential AI Solver (Text & Vision, zero burst 429)
-  const missingQuestionText = isMCQ && (!parsedMCQ.question || parsedMCQ.question.length < 10);
+  const isGenericExplain = /^explain the solution in step-by-step detail/i.test(cleanQ);
+  const missingQuestionText = isGenericExplain || (isMCQ && (!parsedMCQ.question || parsedMCQ.question.length < 10));
   let triedVision = false;
+  const effectiveHint = isGenericExplain ? "" : cleanQ;
 
   if (imageBase64 && (!queryToSolve || queryToSolve.length < 15 || missingQuestionText)) {
     triedVision = true;
     try {
-      const visionAns = await solveWithVisionOrOCR(imageBase64, cleanQ, pageContext, isExplainRequest, isMCQ ? parsedMCQ.options : []);
+      const visionAns = await solveWithVisionOrOCR(imageBase64, effectiveHint, pageContext, isExplainRequest, isMCQ ? parsedMCQ.options : []);
       if (visionAns && visionAns.length > 3 && !visionAns.includes("Please upload") && !visionAns.includes("paste the screenshot")) {
         if (cacheKey) setAnswerCache(cacheKey, visionAns);
         return { success: true, answer: visionAns };
       }
     } catch (e) {
-      console.warn("Vision / OCR attempt error:", e);
+      recordTrace(`vis-err:${e?.message || e}`);
     }
   }
 
-  if (queryToSolve && queryToSolve.length > 2) {
+  if (!isGenericExplain && queryToSolve && queryToSolve.length > 2) {
     try {
       const aiAnswer = await solveWithFreeAI(queryToSolve, isMCQ, isExplainRequest, parsedMCQ.options);
       if (aiAnswer && aiAnswer.length > 3 && !aiAnswer.includes("Free limit reached") && !aiAnswer.includes("Payment Required") && !aiAnswer.includes("Please upload") && !aiAnswer.includes("paste the screenshot")) {
@@ -1173,19 +1183,19 @@ async function handleSolveQuestion(question, imageBase64, pageContext = {}) {
         return { success: true, answer: aiAnswer };
       }
     } catch (e) {
-      console.warn("Free AI attempt error:", e);
+      recordTrace(`text-err:${e?.message || e}`);
     }
   }
 
   if (imageBase64 && !triedVision) {
     try {
-      const visionFallback = await solveWithVisionOrOCR(imageBase64, cleanQ, pageContext, isExplainRequest, isMCQ ? parsedMCQ.options : []);
+      const visionFallback = await solveWithVisionOrOCR(imageBase64, effectiveHint, pageContext, isExplainRequest, isMCQ ? parsedMCQ.options : []);
       if (visionFallback && visionFallback.length > 3 && !visionFallback.includes("Please upload") && !visionFallback.includes("paste the screenshot")) {
         if (cacheKey) setAnswerCache(cacheKey, visionFallback);
         return { success: true, answer: visionFallback };
       }
     } catch (e) {
-      console.warn("Secondary Vision attempt error:", e);
+      recordTrace(`vis2-err:${e?.message || e}`);
     }
   }
 
@@ -1447,11 +1457,12 @@ function solveWithThinkingNLP(queryToSolve, cleanQ, pageContext = {}) {
     Date.now() < POLLINATIONS_NEXT_READY_AT ? Math.ceil((POLLINATIONS_NEXT_READY_AT - Date.now()) / 1000) : 0
   );
   const waitHint = waitLeftSec > 0 ? ` (~${waitLeftSec}s cooldown)` : "";
-  return `**Live AI Busy / Free Quota Cooling Down${waitHint}**\n\nAll Auto-API providers (OVHcloud, Kilo AI, Pollinations) are temporarily rate-limited on this IP. Click **Explain it** in a few seconds, or add a free personal **Groq (14,400/day)** or **Gemini** API key in **GP Options** for instant unlimited answers.`;
+  const traceHint = LAST_SOLVE_TRACE.length > 0 ? `\n\nStatus: \`${LAST_SOLVE_TRACE.slice(-5).join(" | ")}\`` : "";
+  return `**Live AI Busy / Free Quota Cooling Down${waitHint}**\n\nAll Auto-API providers (OVHcloud, Kilo AI, Pollinations) could not reply right now. Retrying automatically — or click **Explain it** / add a free **Groq (14,400/day)** key in **GP Options**.${traceHint}`;
 }
 
-// Official Keyless OVHcloud Vision Model (Qwen2.5-VL-72B-Instruct -> ~1.1s)
-async function callOVHVisionModel(modelName, b64Data, promptText, timeoutMs = 15000, maxTokens = 700) {
+// Official Keyless OVHcloud Vision Model
+async function callOVHVisionModel(modelName, b64Data, promptText, timeoutMs = 15000, maxTokens = 900) {
   const cdKey = `ovh:${modelName}`;
   if (!isModelReady(cdKey)) return null;
   const controller = new AbortController();
@@ -1478,10 +1489,12 @@ async function callOVHVisionModel(modelName, b64Data, promptText, timeoutMs = 15
     });
     clearTimeout(timeoutId);
     if (res.status === 429 || res.status === 402) {
+      recordTrace(`ovhVis(${modelName.slice(0, 8)})=${res.status}`);
       markModelCooldown(cdKey, 60000);
       return null;
     }
     if (res.status === 404 || res.status === 422 || res.status === 400) {
+      recordTrace(`ovhVis(${modelName.slice(0, 8)})=${res.status}`);
       markModelCooldown(cdKey, 60000);
       return null;
     }
@@ -1489,11 +1502,14 @@ async function callOVHVisionModel(modelName, b64Data, promptText, timeoutMs = 15
       const data = await res.json();
       const ans = data.choices?.[0]?.message?.content?.trim();
       if (ans && ans.length > 3) return ans;
+      recordTrace(`ovhVis(${modelName.slice(0, 8)})=empty`);
     } else if (res.status >= 500) {
+      recordTrace(`ovhVis(${modelName.slice(0, 8)})=${res.status}`);
       markModelCooldown(cdKey, 15000);
     }
   } catch (e) {
     clearTimeout(timeoutId);
+    recordTrace(`ovhVis(${modelName.slice(0, 8)})=${e?.name === "AbortError" ? "timeout" : (e?.message || "err")}`);
     if (e?.name !== "AbortError") markModelCooldown(cdKey, 15000);
   }
   return null;
@@ -1543,6 +1559,7 @@ Look closely at the image and read every word accurately in its original languag
       clearTimeout(timeoutId);
       if (res.status === 429 || res.status === 402) {
         const errBody = await res.text().catch(() => "");
+        recordTrace(`kiloVis=${res.status}`);
         if (/PROMOTION_MODEL_LIMIT_REACHED/i.test(errBody) || res.status === 429) {
           KILO_PROMO_COOLDOWN_UNTIL = Date.now() + 20000;
         }
@@ -1550,6 +1567,7 @@ Look closely at the image and read every word accurately in its original languag
         return null;
       }
       if (res.status === 404 || res.status === 422) {
+        recordTrace(`kiloVis=${res.status}`);
         markModelCooldown(modelName, 30000);
         return null;
       }
@@ -1559,11 +1577,14 @@ Look closely at the image and read every word accurately in its original languag
         if (ans && ans.length > 3 && !ans.includes("Please upload") && !ans.includes("Please share") && !ans.includes("paste the screenshot")) {
           return ans;
         }
+        recordTrace("kiloVis=empty");
       } else if (res.status >= 500) {
+        recordTrace(`kiloVis=${res.status}`);
         markModelCooldown(modelName, 15000);
       }
     } catch (e) {
       clearTimeout(timeoutId);
+      recordTrace(`kiloVis=${e?.name === "AbortError" ? "timeout" : (e?.message || "err")}`);
       if (e?.name !== "AbortError") {
         markModelCooldown(modelName, 15000);
       }
@@ -1571,19 +1592,20 @@ Look closely at the image and read every word accurately in its original languag
     return null;
   };
 
-  // Round-robin between OVH Qwen2.5-VL-72B (~1.1s!) and Kilo Super-VL (~1.3-6s) so neither saturates!
+  // Round-robin across 4 OVH Vision models + 2 Kilo Vision models so image crops never run dry!
+  const ovhVisPool = [
+    () => callOVHVisionModel("Qwen2.5-VL-72B-Instruct", b64Data, promptText, 15000, maxTokens),
+    () => callOVHVisionModel("nemotron3-omni-30b", b64Data, promptText, 16000, 1200),
+    () => callOVHVisionModel("gemma-4-26b-a4b", b64Data, promptText, 16000, 1200),
+    () => callOVHVisionModel("Mistral-Small-3.2-24B-Instruct-2506", b64Data, promptText, 16000, maxTokens)
+  ];
+  const kiloVis1 = () => callKiloVisionModel("nvidia/nemotron-3.5-super-vl:free", 22000, { reasoning: { enabled: false } });
+  const kiloVis2 = () => callKiloVisionModel("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", 25000, {}, 1400);
+
   const preferOVH = (AUTO_API_RR_INDEX++ % 2 === 0) || !isKiloPromoReady();
   const steps = preferOVH
-    ? [
-        () => callOVHVisionModel("Qwen2.5-VL-72B-Instruct", b64Data, promptText, 15000, maxTokens),
-        () => callKiloVisionModel("nvidia/nemotron-3.5-super-vl:free", 22000, { reasoning: { enabled: false } }),
-        () => callKiloVisionModel("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", 25000, {}, 1400)
-      ]
-    : [
-        () => callKiloVisionModel("nvidia/nemotron-3.5-super-vl:free", 22000, { reasoning: { enabled: false } }),
-        () => callOVHVisionModel("Qwen2.5-VL-72B-Instruct", b64Data, promptText, 15000, maxTokens),
-        () => callKiloVisionModel("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", 25000, {}, 1400)
-      ];
+    ? [ovhVisPool[0], ovhVisPool[1], kiloVis1, ovhVisPool[2], ovhVisPool[3], kiloVis2]
+    : [kiloVis1, ovhVisPool[0], ovhVisPool[1], ovhVisPool[2], ovhVisPool[3], kiloVis2];
 
   for (const runStep of steps) {
     const ans = await runStep();
@@ -1680,6 +1702,7 @@ async function callKiloTextModel(modelName, systemContent, promptText, timeoutMs
       const raHeader = res.headers.get("retry-after");
       const raMs = raHeader && !isNaN(raHeader) ? Math.min(45000, Math.max(5000, Number(raHeader) * 1000)) : 20000;
       const errBody = await res.text().catch(() => "");
+      recordTrace(`kilo=${res.status}`);
       if (/PROMOTION_MODEL_LIMIT_REACHED/i.test(errBody) || res.status === 429) {
         KILO_PROMO_COOLDOWN_UNTIL = Date.now() + raMs;
       }
@@ -1687,6 +1710,7 @@ async function callKiloTextModel(modelName, systemContent, promptText, timeoutMs
       return null;
     }
     if (res.status === 404 || res.status === 400) {
+      recordTrace(`kilo=${res.status}`);
       markModelCooldown(modelName, res.status === 404 ? 300000 : 30000);
       return null;
     }
@@ -1696,11 +1720,14 @@ async function callKiloTextModel(modelName, systemContent, promptText, timeoutMs
       if (answer && answer.length > 1 && !answer.includes("Payment Required") && !answer.includes("Free limit reached")) {
         return answer;
       }
+      recordTrace("kilo=empty");
     } else if (res.status >= 500) {
+      recordTrace(`kilo=${res.status}`);
       markModelCooldown(modelName, 10000);
     }
   } catch (e) {
     clearTimeout(timeoutId);
+    recordTrace(`kilo=${e?.name === "AbortError" ? "timeout" : (e?.message || "err")}`);
     if (e?.name !== "AbortError" && !modelName.includes("lightning")) {
       markModelCooldown(modelName, 15000);
     }
@@ -1738,6 +1765,7 @@ async function callPollinationsText(systemContent, promptText, timeoutMs = 16000
     clearTimeout(timeoutId);
     if (res.status === 402 || res.status === 429) {
       const errText = await res.text().catch(() => "");
+      recordTrace(`poll=${res.status}`);
       const m = errText.match(/(?:wait|retry after)\s+(\d+)\s*s/i);
       const waitSec = m ? parseInt(m[1], 10) : 20;
       POLLINATIONS_NEXT_READY_AT = Date.now() + (waitSec + 1) * 1000;
@@ -1753,9 +1781,11 @@ async function callPollinationsText(systemContent, promptText, timeoutMs = 16000
       if (text && text.trim().length > 0 && !text.includes("Payment Required") && !text.includes("Free limit reached") && !text.includes("budget")) {
         return text.trim();
       }
+      recordTrace("poll=blocked-txt");
     }
   } catch (e) {
     clearTimeout(timeoutId);
+    recordTrace(`poll=${e?.name === "AbortError" ? "timeout" : (e?.message || "err")}`);
     if (e?.name !== "AbortError") {
       markModelCooldown("pollinations", 15000);
     }
@@ -1887,10 +1917,12 @@ async function callOVHTextModel(modelName, systemContent, promptText, timeoutMs 
     });
     clearTimeout(timeoutId);
     if (res.status === 429 || res.status === 402) {
+      recordTrace(`ovh(${modelName.slice(0, 7)})=${res.status}`);
       markModelCooldown(cdKey, 60000);
       return null;
     }
     if (res.status === 404 || res.status === 400) {
+      recordTrace(`ovh(${modelName.slice(0, 7)})=${res.status}`);
       markModelCooldown(cdKey, 120000);
       return null;
     }
@@ -1898,11 +1930,14 @@ async function callOVHTextModel(modelName, systemContent, promptText, timeoutMs 
       const data = await res.json();
       const answer = data.choices?.[0]?.message?.content?.trim();
       if (answer && answer.length > 1) return answer;
+      recordTrace(`ovh(${modelName.slice(0, 7)})=empty`);
     } else if (res.status >= 500) {
+      recordTrace(`ovh(${modelName.slice(0, 7)})=${res.status}`);
       markModelCooldown(cdKey, 15000);
     }
   } catch (e) {
     clearTimeout(timeoutId);
+    recordTrace(`ovh(${modelName.slice(0, 7)})=${e?.name === "AbortError" ? "timeout" : (e?.message || "err")}`);
     if (e?.name !== "AbortError") markModelCooldown(cdKey, 15000);
   }
   return null;
@@ -2018,8 +2053,8 @@ ${question}`;
     }
   }
 
-  // Dedicated Pollinations fallback (full 46s wait ceiling guarantees 1 live reply per 45s even under total lockout!)
-  const pollRes = await callPollinationsText(systemContent, deepThinkingPrompt, 18000, false, 46);
+  // Dedicated Pollinations fallback (full 46s wait ceiling & 25s fetch timeout guarantees 1 live reply per 45s)
+  const pollRes = await callPollinationsText(systemContent, deepThinkingPrompt, 25000, false, 46);
   if (pollRes) return finalize(pollRes);
 
   // On-device Chrome Built-in AI if enabled
