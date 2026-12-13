@@ -133,8 +133,10 @@ export default {
     } else {
       const msgs = [{ role: "system", content: systemContent }, { role: "user", content: textPrompt }];
       for (const k of groqKeys) {
-        const a = await callOpenAI("https://api.groq.com/openai/v1/chat/completions", "llama-3.3-70b-versatile", msgs, 900, k);
-        if (a) return Response.json({ success: true, answer: a, provider: "groq" }, { status: 200, headers: CORS_HEADERS });
+        for (const gm of ["openai/gpt-oss-120b", "meta-llama/llama-4-scout-17b-16e-instruct", "openai/gpt-oss-20b"]) {
+          const a = await callOpenAI("https://api.groq.com/openai/v1/chat/completions", gm, msgs, 1500, k);
+          if (a) return Response.json({ success: true, answer: a, provider: `groq:${gm}` }, { status: 200, headers: CORS_HEADERS });
+        }
       }
       for (const k of geminiKeys) {
         const g = await callGemini(k, textPrompt, null, isExplain);

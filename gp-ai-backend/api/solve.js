@@ -8,6 +8,35 @@ const CORS_HEADERS = {
 
 let rrIdx = 0;
 let ovhIdx = 0;
+let cachedGroqModel = null;
+
+async function pickGroqChatModel(apiKey, preferVision = false) {
+  if (!preferVision && cachedGroqModel) return [cachedGroqModel];
+  try {
+    const res = await fetchWithTimeout(
+      "https://api.groq.com/openai/v1/models",
+      { headers: { Authorization: `Bearer ${apiKey}` } },
+      8000
+    );
+    if (res.ok) {
+      const data = await res.json();
+      const ids = (data?.data || [])
+        .map((m) => m.id)
+        .filter((id) => id && !/whisper|guard|tts|audio|playai|orpheus|safeguard/i.test(id));
+      if (preferVision) {
+        const vis = ids.filter((id) => /scout|maverick|vision|llama-4|vl|qwen/i.test(id));
+        if (vis.length > 0) return vis.slice(0, 3);
+      } else if (ids.length > 0) {
+        const preferred = ids.find((id) => /gpt-oss-120b|llama-4|qwen|gpt-oss-20b/i.test(id)) || ids[0];
+        cachedGroqModel = preferred;
+        return [preferred, ...ids.filter((id) => id !== preferred).slice(0, 2)];
+      }
+    }
+  } catch (e) {}
+  return preferVision
+    ? ["meta-llama/llama-4-scout-17b-16e-instruct"]
+    : ["openai/gpt-oss-120b", "meta-llama/llama-4-scout-17b-16e-instruct", "openai/gpt-oss-20b"];
+}
 
 function parseKeys(val) {
   return String(val || "")
@@ -189,17 +218,20 @@ export async function POST(request) {
       }
     ];
     for (const key of groqKeys) {
-      const ans = await callOpenAICompat(
-        "https://api.groq.com/openai/v1/chat/completions",
-        "meta-llama/llama-4-scout-17b-16e-instruct",
-        visMessages,
-        900,
-        key,
-        {},
-        15000,
-        keyErrors
-      );
-      if (ans) return Response.json({ success: true, answer: ans, provider: "groq:vision" }, { status: 200, headers: CORS_HEADERS });
+      const visModels = await pickGroqChatModel(key, true);
+      for (const gm of visModels) {
+        const ans = await callOpenAICompat(
+          "https://api.groq.com/openai/v1/chat/completions",
+          gm,
+          visMessages,
+          1400,
+          key,
+          {},
+          15000,
+          keyErrors
+        );
+        if (ans) return Response.json({ success: true, answer: ans, provider: `groq-vis:${gm}` }, { status: 200, headers: CORS_HEADERS });
+      }
     }
   } else {
     const textMessages = [
@@ -207,17 +239,35 @@ export async function POST(request) {
       { role: "user", content: textPrompt }
     ];
     for (const key of groqKeys) {
-      const ans = await callOpenAICompat(
-        "https://api.groq.com/openai/v1/chat/completions",
-        "llama-3.3-70b-versatile",
-        textMessages,
-        isExplain ? 1000 : 600,
-        key,
-        {},
-        15000,
-        keyErrors
-      );
-      if (ans) return Response.json({ success: true, answer: ans, provider: "groq:llama-3.3-70b" }, { status: 200, headers: CORS_HEADERS });
+      const textModels = ["openai/gpt-oss-120b", "meta-llama/llama-4-scout-17b-16e-instruct", "openai/gpt-oss-20b"];
+      for (const gm of textModels) {
+        const ans = await callOpenAICompat(
+          "https://api.groq.com/openai/v1/chat/completions",
+          gm,
+          textMessages,
+          isExplain ? 1800 : 1400,
+          key,
+          {},
+          15000,
+          keyErrors
+        );
+        if (ans) return Response.json({ success: true, answer: ans, provider: `groq:${gm}` }, { status: 200, headers: CORS_HEADERS });
+      }
+      const discovered = await pickGroqChatModel(key, false);
+      for (const gm of discovered) {
+        if (textModels.includes(gm)) continue;
+        const ans = await callOpenAICompat(
+          "https://api.groq.com/openai/v1/chat/completions",
+          gm,
+          textMessages,
+          1400,
+          key,
+          {},
+          15000,
+          keyErrors
+        );
+        if (ans) return Response.json({ success: true, answer: ans, provider: `groq:${gm}` }, { status: 200, headers: CORS_HEADERS });
+      }
     }
     for (const key of geminiKeys) {
       const gRes = await callGemini(key, textPrompt, null, isExplain);

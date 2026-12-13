@@ -2169,7 +2169,7 @@ async function solveWithPersonalKeys(question, imageBase64, keys, preferredModel
         signal: controller.signal,
         body: JSON.stringify({
           model: modelName,
-          max_tokens: isExplain ? 900 : 500,
+          max_tokens: isExplain ? 1600 : 1200,
           temperature: 0.1,
           messages: [
             { role: "system", content: systemContent },
@@ -2190,11 +2190,13 @@ async function solveWithPersonalKeys(question, imageBase64, keys, preferredModel
 
   for (const key of keys) {
     if (key.startsWith("gsk_")) {
-      const groqModel = imageBase64 && imageBase64.length > 50
-        ? "meta-llama/llama-4-scout-17b-16e-instruct"
-        : "llama-3.3-70b-versatile";
-      const ans = await callOpenAICompatKey("https://api.groq.com/openai/v1/chat/completions", key, groqModel);
-      if (ans) return { success: true, answer: finalize(ans) };
+      const groqCandidates = imageBase64 && imageBase64.length > 50
+        ? ["meta-llama/llama-4-scout-17b-16e-instruct", "meta-llama/llama-4-maverick-17b-128e-instruct"]
+        : ["openai/gpt-oss-120b", "meta-llama/llama-4-scout-17b-16e-instruct", "openai/gpt-oss-20b"];
+      for (const gm of groqCandidates) {
+        const ans = await callOpenAICompatKey("https://api.groq.com/openai/v1/chat/completions", key, gm);
+        if (ans) return { success: true, answer: finalize(ans) };
+      }
     } else if (key.startsWith("sk-or-")) {
       const ans = await callOpenAICompatKey("https://openrouter.ai/api/v1/chat/completions", key, "openrouter/free");
       if (ans) return { success: true, answer: finalize(ans) };
