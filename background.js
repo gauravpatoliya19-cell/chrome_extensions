@@ -1,7 +1,7 @@
-// Background Service Worker - GP AI Exam Solver (v2.8.43)
-// Multi-Provider Auto-API (12 OVHcloud Models + 4 OVH Vision + Kilo AI + Pollinations + Chrome AI)
+// Background Service Worker - GP AI Exam Solver (v2.8.44)
+// Multi-Provider Auto-API (12 OVHcloud Text + 7 OVH Vision + Kilo AI + Pollinations + Chrome AI)
 
-const GP_SCRIPT_VERSION = "2.8.43";
+const GP_SCRIPT_VERSION = "2.8.44";
 
 function isInjectableUrl(url) {
   if (!url) return false;
@@ -1006,6 +1006,7 @@ let KILO_PROMO_COOLDOWN_UNTIL = 0;
 let POLLINATIONS_NEXT_READY_AT = 0;
 let AUTO_API_RR_INDEX = 0;
 let AUTO_API_OVH_IDX = 0;
+let AUTO_API_OVH_VIS_IDX = 0;
 let LAST_SOLVE_TRACE = [];
 let cacheHydrated = false;
 
@@ -1030,7 +1031,7 @@ function isKiloPromoReady() {
 function getCacheKey(cleanQ, imageBase64) {
   const qPart = (cleanQ || "").toLowerCase().replace(/\s+/g, " ").trim().slice(0, 220);
   const imgPart = imageBase64 ? `${imageBase64.length}:${imageBase64.slice(0, 48)}` : "";
-  return `v2.8.43::${qPart}__${imgPart}`;
+  return `v2.8.44::${qPart}__${imgPart}`;
 }
 
 async function hydratePersistentCache() {
@@ -1490,7 +1491,7 @@ async function callOVHVisionModel(modelName, b64Data, promptText, timeoutMs = 15
     clearTimeout(timeoutId);
     if (res.status === 429 || res.status === 402) {
       recordTrace(`ovhVis(${modelName.slice(0, 8)})=${res.status}`);
-      markModelCooldown(cdKey, 60000);
+      markModelCooldown(cdKey, 28000);
       return null;
     }
     if (res.status === 404 || res.status === 422 || res.status === 400) {
@@ -1585,27 +1586,34 @@ Look closely at the image and read every word accurately in its original languag
     } catch (e) {
       clearTimeout(timeoutId);
       recordTrace(`kiloVis=${e?.name === "AbortError" ? "timeout" : (e?.message || "err")}`);
-      if (e?.name !== "AbortError") {
-        markModelCooldown(modelName, 15000);
-      }
+      markModelCooldown(modelName, e?.name === "AbortError" ? 20000 : 15000);
     }
     return null;
   };
 
-  // Round-robin across 4 OVH Vision models + 2 Kilo Vision models so image crops never run dry!
-  const ovhVisPool = [
-    () => callOVHVisionModel("Qwen2.5-VL-72B-Instruct", b64Data, promptText, 15000, maxTokens),
-    () => callOVHVisionModel("nemotron3-omni-30b", b64Data, promptText, 16000, 1200),
-    () => callOVHVisionModel("gemma-4-26b-a4b", b64Data, promptText, 16000, 1200),
-    () => callOVHVisionModel("Mistral-Small-3.2-24B-Instruct-2506", b64Data, promptText, 16000, maxTokens)
+  // Round-robin across 7 verified OVH Vision models + 2 fast-timeout Kilo Vision models
+  const ovhVisCatalog = [
+    ["Qwen2.5-VL-72B-Instruct", 14000, maxTokens],
+    ["Qwen3.8-27B", 14000, 1600],
+    ["nemotron3-omni-30b", 15000, 1400],
+    ["Qwen3.6-27B", 14000, 1600],
+    ["gemma-4-26b-a4b", 15000, 1400],
+    ["qwen3.6-35b-a3b", 15000, 1600],
+    ["Mistral-Small-3.2-24B-Instruct-2506", 15000, maxTokens]
   ];
-  const kiloVis1 = () => callKiloVisionModel("nvidia/nemotron-3.5-super-vl:free", 22000, { reasoning: { enabled: false } });
-  const kiloVis2 = () => callKiloVisionModel("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", 25000, {}, 1400);
+  const visStart = AUTO_API_OVH_VIS_IDX++ % ovhVisCatalog.length;
+  const ovhVisPool = ovhVisCatalog.map((_, offset) => {
+    const [mName, tMs, mTok] = ovhVisCatalog[(visStart + offset) % ovhVisCatalog.length];
+    return () => callOVHVisionModel(mName, b64Data, promptText, tMs, mTok);
+  });
+  const kiloVis1 = () => callKiloVisionModel("nvidia/nemotron-3.5-super-vl:free", 11000, { reasoning: { enabled: false } });
+  const kiloVis2 = () => callKiloVisionModel("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", 12000, {}, 1400);
 
-  const preferOVH = (AUTO_API_RR_INDEX++ % 2 === 0) || !isKiloPromoReady();
-  const steps = preferOVH
-    ? [ovhVisPool[0], ovhVisPool[1], kiloVis1, ovhVisPool[2], ovhVisPool[3], kiloVis2]
-    : [kiloVis1, ovhVisPool[0], ovhVisPool[1], ovhVisPool[2], ovhVisPool[3], kiloVis2];
+  // Try 2 OVH Vision -> Kilo Super-VL (11s max) -> remaining 5 OVH Vision -> Kilo Nano-Omni (12s max)
+  const steps = [
+    ovhVisPool[0], ovhVisPool[1], kiloVis1,
+    ovhVisPool[2], ovhVisPool[3], ovhVisPool[4], ovhVisPool[5], ovhVisPool[6], kiloVis2
+  ];
 
   for (const runStep of steps) {
     const ans = await runStep();
@@ -1629,6 +1637,18 @@ Look closely at the image and read every word accurately in its original languag
         }
       }
     }
+  }
+
+  // Vision Cooldown Recovery Wait: wait for earliest OVH Vision bucket (or 8s) and retry cleanly!
+  const ovhVisWaits = ovhVisCatalog.map(([m]) => Math.max(0, (MODEL_COOLDOWN_UNTIL.get(`ovh:${m}`) || 0) - Date.now()));
+  const positiveWaits = ovhVisWaits.filter((w) => w > 0);
+  const bestVisWait = positiveWaits.length > 0 ? Math.min(28000, Math.min(...positiveWaits)) : 8000;
+  await new Promise((r) => setTimeout(r, bestVisWait + 400));
+
+  for (const [mName, tMs, mTok] of ovhVisCatalog.slice(0, 3)) {
+    MODEL_COOLDOWN_UNTIL.delete(`ovh:${mName}`);
+    const retryAns = await callOVHVisionModel(mName, b64Data, promptText, tMs, mTok);
+    if (retryAns) return finalizeVis(retryAns);
   }
 
   return null;

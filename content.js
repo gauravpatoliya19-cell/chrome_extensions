@@ -1077,7 +1077,7 @@
   let solveSequenceId = 0;
 
   // 10. Open Modal & Solve (Header GP, Question Preview Top Right, Real AI Answer)
-  function openModalAndSolve(questionText, imageBase64 = null, imagePreviewUrl = null, isAutoRetry = false) {
+  function openModalAndSolve(questionText, imageBase64 = null, imagePreviewUrl = null, autoRetryAttempt = 0) {
     const seqId = ++solveSequenceId;
     let cleanQ = (questionText || "").trim();
     if (/^(cut|snip|solve|gp|\[q\]|next question|explain it|copy)+$/i.test(cleanQ)) {
@@ -1085,7 +1085,7 @@
     }
 
     lastSolvedQuestion = cleanQ;
-    if (!isAutoRetry) {
+    if (autoRetryAttempt === 0) {
       lastImageBase64 = imageBase64 || null;
       lastImageDataUrl = imagePreviewUrl || null;
     } else {
@@ -1156,13 +1156,14 @@
           return;
         }
 
-        if (!isAutoRetry && /Live AI Busy \/ Free Quota Cooling Down/i.test(response.answer)) {
-          renderAnswer(response.answer + "\n\n*Auto-retrying automatically in 5s...*");
+        if (autoRetryAttempt < 2 && /Live AI Busy \/ Free Quota Cooling Down/i.test(response.answer)) {
+          const retryDelay = autoRetryAttempt === 0 ? 7000 : 12000;
+          renderAnswer(response.answer + `\n\n*Auto-retrying automatically in ${retryDelay / 1000}s (attempt ${autoRetryAttempt + 1}/2)...*`);
           setTimeout(() => {
             if (seqId === solveSequenceId && activeModal && activeModal.style.display !== "none") {
-              openModalAndSolve(cleanQ, lastImageBase64, lastImageDataUrl, true);
+              openModalAndSolve(cleanQ, lastImageBase64, lastImageDataUrl, autoRetryAttempt + 1);
             }
-          }, 5000);
+          }, retryDelay);
           return;
         }
 
@@ -1197,7 +1198,7 @@
         <div class="gp-qai-brand">
           <div class="gp-qai-logo"></div>
           <span>GP</span>
-          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.43</span>
+          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.44</span>
         </div>
 
         <div class="gp-qai-drag-handle" id="gp-drag-dots-handle" title="Drag to move in all directions">
@@ -1800,7 +1801,7 @@
           syncKaterVisibility(true);
         }
         if (typeof sendResponse === "function") {
-          sendResponse({ ok: true, version: "2.8.43" });
+          sendResponse({ ok: true, version: "2.8.44" });
         }
         return false;
       };
