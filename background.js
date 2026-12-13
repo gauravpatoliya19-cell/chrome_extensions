@@ -1,7 +1,7 @@
-// Background Service Worker - GP AI Exam Solver (v2.8.46)
+// Background Service Worker - GP AI Exam Solver (v2.8.47)
 // Multi-Provider Auto-API (12 OVHcloud Text + 7 OVH Vision + Kilo AI + Pollinations + Chrome AI)
 
-const GP_SCRIPT_VERSION = "2.8.46";
+const GP_SCRIPT_VERSION = "2.8.47";
 
 function isInjectableUrl(url) {
   if (!url) return false;
@@ -1031,7 +1031,7 @@ function isKiloPromoReady() {
 function getCacheKey(cleanQ, imageBase64) {
   const qPart = (cleanQ || "").toLowerCase().replace(/\s+/g, " ").trim().slice(0, 220);
   const imgPart = imageBase64 ? `${imageBase64.length}:${imageBase64.slice(0, 48)}` : "";
-  return `v2.8.46::${qPart}__${imgPart}`;
+  return `v2.8.47::${qPart}__${imgPart}`;
 }
 
 async function hydratePersistentCache() {
@@ -1157,13 +1157,12 @@ async function handleSolveQuestion(question, imageBase64, pageContext = {}) {
     }
   }
 
-  // 5. Quota-Conserving Sequential AI Solver (Text & Vision, zero burst 429)
+  // 5. Quota-Conserving Sequential AI Solver (HTML Text AI FIRST whenever text exists; Vision for image-only crops)
   const isGenericExplain = /^explain the solution in step-by-step detail/i.test(cleanQ);
-  const missingQuestionText = isGenericExplain || (isMCQ && (!parsedMCQ.question || parsedMCQ.question.length < 10));
   let triedVision = false;
   const effectiveHint = isGenericExplain ? "" : cleanQ;
 
-  if (imageBase64 && (!queryToSolve || queryToSolve.length < 15 || missingQuestionText)) {
+  if (imageBase64 && (isGenericExplain || !queryToSolve || queryToSolve.length < 10)) {
     triedVision = true;
     try {
       const visionAns = await solveWithVisionOrOCR(imageBase64, effectiveHint, pageContext, isExplainRequest, isMCQ ? parsedMCQ.options : []);
@@ -1638,8 +1637,8 @@ Look closely at the image and read every word accurately in its original languag
     }
   }
 
-  // Silent 7s + 12s Vision Cooldown Recovery (retries Kilo + all 7 OVH models ordered by oldest cooldown first)
-  for (const waitMs of [7000, 12000]) {
+  // Silent 7s -> 12s -> 20s Vision Cooldown Recovery (retries Kilo + oldest 2 OVH models per pass, avoiding 429 storms!)
+  for (const waitMs of [7000, 12000, 20000]) {
     await new Promise((r) => setTimeout(r, waitMs));
     KILO_PROMO_COOLDOWN_UNTIL = 0;
     MODEL_COOLDOWN_UNTIL.delete("nvidia/nemotron-3.5-super-vl:free");
@@ -1649,7 +1648,7 @@ Look closely at the image and read every word accurately in its original languag
     const sortedOvh = [...ovhVisCatalog].sort(
       (a, b) => (MODEL_COOLDOWN_UNTIL.get(`ovh:${a[0]}`) || 0) - (MODEL_COOLDOWN_UNTIL.get(`ovh:${b[0]}`) || 0)
     );
-    for (const [mName, tMs, mTok] of sortedOvh) {
+    for (const [mName, tMs, mTok] of sortedOvh.slice(0, 2)) {
       MODEL_COOLDOWN_UNTIL.delete(`ovh:${mName}`);
       const retryAns = await callOVHVisionModel(mName, b64Data, promptText, tMs, mTok);
       if (retryAns) return finalizeVis(retryAns);

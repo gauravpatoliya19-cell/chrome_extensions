@@ -811,21 +811,23 @@
       return false;
     };
 
-    const isRectInCrop = (r) => {
+    const isRectInCrop = (r, pad = 2) => {
       if (!r || r.width <= 0 || r.height <= 0) return false;
-      const interW = Math.min(r.right, cropRect.right + 2) - Math.max(r.left, cropRect.left - 2);
-      const interH = Math.min(r.bottom, cropRect.bottom + 2) - Math.max(r.top, cropRect.top - 2);
+      const interW = Math.min(r.right, cropRect.right + pad) - Math.max(r.left, cropRect.left - pad);
+      const interH = Math.min(r.bottom, cropRect.bottom + pad) - Math.max(r.top, cropRect.top - pad);
       if (interW <= 0 || interH <= 0) return false;
       const centerX = (r.left + r.right) / 2;
       const centerY = (r.top + r.bottom) / 2;
       const centerInside =
-        centerX >= cropRect.left - 4 &&
-        centerX <= cropRect.right + 4 &&
-        centerY >= cropRect.top - 4 &&
-        centerY <= cropRect.bottom + 4;
+        centerX >= cropRect.left - (pad + 2) &&
+        centerX <= cropRect.right + (pad + 2) &&
+        centerY >= cropRect.top - (pad + 2) &&
+        centerY <= cropRect.bottom + (pad + 2);
       const areaRatio = (interW * interH) / Math.max(1, r.width * r.height);
       return centerInside || areaRatio >= 0.35;
     };
+
+    let activePad = 2;
 
     const collectFromRoot = (root, offsetX = 0, offsetY = 0) => {
       if (!root) return;
@@ -861,7 +863,7 @@
                 width: rawR.width,
                 height: rawR.height
               };
-              if (isRectInCrop(adjR)) {
+              if (isRectInCrop(adjR, activePad)) {
                 seenNodes.add(textNode);
                 const cleanTxt = textNode.nodeValue.replace(/\s+/g, " ").trim();
                 if (cleanTxt && !isGarbage(cleanTxt)) {
@@ -891,7 +893,7 @@
               width: r.width,
               height: r.height
             };
-            if (isRectInCrop(adjR)) {
+            if (isRectInCrop(adjR, activePad)) {
               const txt = (tag === "IMG" ? el.getAttribute("alt") : el.value || "").trim();
               if (txt && txt.length > 1 && !isGarbage(txt)) {
                 collected.push({ text: txt, top: adjR.top, left: adjR.left });
@@ -926,6 +928,12 @@
         }
       }
     } catch (err) {}
+
+    // Tolerant +-12px fallback pass if tight crop missed HTML DOM text
+    if (collected.length === 0) {
+      activePad = 12;
+      collectFromRoot(document.body);
+    }
 
     if (collected.length === 0) return "";
 
@@ -1206,7 +1214,7 @@
         <div class="gp-qai-brand">
           <div class="gp-qai-logo"></div>
           <span>GP</span>
-          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.46</span>
+          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.47</span>
         </div>
 
         <div class="gp-qai-drag-handle" id="gp-drag-dots-handle" title="Drag to move in all directions">
@@ -1809,7 +1817,7 @@
           syncKaterVisibility(true);
         }
         if (typeof sendResponse === "function") {
-          sendResponse({ ok: true, version: "2.8.46" });
+          sendResponse({ ok: true, version: "2.8.47" });
         }
         return false;
       };
