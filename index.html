@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GP AI Backend</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #f8fafc; color: #0f172a; margin: 0; padding: 40px 20px; display: flex; justify-content: center; }
+    .card { background: #fff; max-width: 620px; width: 100%; border-radius: 16px; padding: 28px; box-shadow: 0 4px 20px rgba(0,0,0,0.06); border: 1px solid #e2e8f0; }
+    h1 { margin: 0 0 8px; font-size: 22px; }
+    .badge { display: inline-block; padding: 6px 12px; border-radius: 999px; background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; font-size: 13px; font-weight: 600; margin-bottom: 16px; }
+    code { background: #f1f5f9; padding: 2px 6px; border-radius: 6px; font-size: 13px; }
+    li { margin-bottom: 8px; line-height: 1.5; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>GP AI Backend</h1>
+    <div id="statusBadge" class="badge">Checking backend status...</div>
+    <p>Serverless AI proxy for the <strong>GP Chrome Extension</strong>. Chrome Web Store users do not need any personal API key.</p>
+    <h3>Endpoints</h3>
+    <ul>
+      <li><code>GET /api/health</code> — Live engine & configured provider check</li>
+      <li><code>POST /api/solve</code> — Solves text MCQs, explanations, and cropped images</li>
+    </ul>
+    <h3>Optional Environment Variables (Vercel Dashboard &rarr; Settings &rarr; Environment Variables)</h3>
+    <ul>
+      <li><code>GROQ_API_KEY</code> — Free 14,400 req/day ultra-fast inference (~0.4s)</li>
+      <li><code>GEMINI_API_KEY</code> — Free Google AI Studio Vision + Text</li>
+      <li><code>OPENROUTER_API_KEY</code> / <code>KILO_API_KEY</code> — Optional extra key pools</li>
+      <li><code>GP_ACCESS_SECRET</code> — Optional shared header check (<code>X-GP-Secret</code>)</li>
+    </ul>
+  </div>
+  <script>
+    fetch('/api/health').then(r => r.json()).then(d => {
+      const el = document.getElementById('statusBadge');
+      const keys = Object.entries(d.configuredKeys || {}).filter(([,v]) => v).map(([k]) => k).join(', ');
+      el.textContent = keys ? ('Active ✓ Server Keys: ' + keys + ' + Auto-API') : 'Active ✓ Cloud Auto-API Ready (Add GROQ_API_KEY in Vercel for 0.4s)';
+    }).catch(() => {
+      document.getElementById('statusBadge').textContent = 'Health check failed';
+    });
+  </script>
+</body>
+</html>

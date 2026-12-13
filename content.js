@@ -1214,7 +1214,7 @@
         <div class="gp-qai-brand">
           <div class="gp-qai-logo"></div>
           <span>GP</span>
-          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.48</span>
+          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.49</span>
         </div>
 
         <div class="gp-qai-drag-handle" id="gp-drag-dots-handle" title="Drag to move in all directions">
@@ -1817,7 +1817,7 @@
           syncKaterVisibility(true);
         }
         if (typeof sendResponse === "function") {
-          sendResponse({ ok: true, version: "2.8.48" });
+          sendResponse({ ok: true, version: "2.8.49" });
         }
         return false;
       };

@@ -1,0 +1,308 @@
+export const maxDuration = 60;
+
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-GP-Secret"
+};
+
+let rrIdx = 0;
+let ovhIdx = 0;
+
+function parseKeys(val) {
+  return String(val || "")
+    .split(/[\s,;]+/)
+    .map((k) => k.trim())
+    .filter((k) => k.length > 12);
+}
+
+async function fetchWithTimeout(url, options, timeoutMs = 15000) {
+  const controller = new AbortController();
+  const tid = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...options, signal: controller.signal });
+    clearTimeout(tid);
+    return res;
+  } catch (err) {
+    clearTimeout(tid);
+    throw err;
+  }
+}
+
+async function callOpenAICompat(url, model, messages, maxTokens = 900, apiKey = "", extraBody = {}, timeoutMs = 15000) {
+  const headers = { "Content-Type": "application/json" };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  try {
+    const res = await fetchWithTimeout(
+      url,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          model,
+          max_tokens: maxTokens,
+          temperature: 0.1,
+          ...extraBody,
+          messages
+        })
+      },
+      timeoutMs
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    const content = data?.choices?.[0]?.message?.content?.trim();
+    return content && content.length > 1 ? content : null;
+  } catch (err) {
+    console.error(`[gp-ai-backend] ${model} failed:`, err?.message || err);
+    return null;
+  }
+}
+
+async function callGemini(apiKey, promptText, imageBase64, isExplain) {
+  const parts = [{ text: promptText }];
+  if (imageBase64 && imageBase64.length > 50) {
+    const rawB64 = imageBase64.includes(",") ? imageBase64.split(",")[1] : imageBase64;
+    parts.push({ inline_data: { mime_type: "image/jpeg", data: rawB64 } });
+  }
+  for (const model of ["gemini-2.5-flash", "gemini-2.0-flash"]) {
+    try {
+      const res = await fetchWithTimeout(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ parts }],
+            generationConfig: { maxOutputTokens: isExplain ? 900 : 450, temperature: 0.1 }
+          })
+        },
+        18000
+      );
+      if (!res.ok) continue;
+      const data = await res.json();
+      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+      if (text && text.length > 1) return { answer: text, provider: `gemini:${model}` };
+    } catch (err) {
+      console.error(`[gp-ai-backend] Gemini ${model} error:`, err?.message || err);
+    }
+  }
+  return null;
+}
+
+async function callPollinations(systemContent, promptText) {
+  try {
+    const res = await fetchWithTimeout(
+      "https://text.pollinations.ai/",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          messages: [
+            { role: "system", content: systemContent },
+            { role: "user", content: promptText }
+          ],
+          seed: 42
+        })
+      },
+      18000
+    );
+    if (!res.ok) return null;
+    const text = (await res.text()).trim();
+    if (text && !text.includes("Payment Required") && !text.includes("Free limit reached")) {
+      return text;
+    }
+  } catch (err) {
+    console.error("[gp-ai-backend] Pollinations error:", err?.message || err);
+  }
+  return null;
+}
+
+export async function OPTIONS() {
+  return new Response(null, { status: 204, headers: CORS_HEADERS });
+}
+
+export async function POST(request) {
+  const requiredSecret = (process.env.GP_ACCESS_SECRET || "").trim();
+  if (requiredSecret) {
+    const supplied = request.headers.get("x-gp-secret") || "";
+    if (supplied !== requiredSecret) {
+      return Response.json({ success: false, error: "Unauthorized" }, { status: 401, headers: CORS_HEADERS });
+    }
+  }
+
+  let body;
+  try {
+    body = await request.json();
+  } catch (err) {
+    return Response.json({ success: false, error: "Invalid JSON body" }, { status: 400, headers: CORS_HEADERS });
+  }
+
+  const cleanQ = String(body?.question || "").trim();
+  const imageBase64 = typeof body?.imageBase64 === "string" ? body.imageBase64.trim() : "";
+  const isExplain = Boolean(body?.isExplain) || /explain step-by-step/i.test(cleanQ);
+  const isMCQ = Boolean(body?.isMCQ);
+  const isGenericExplain = /^explain the solution in step-by-step detail/i.test(cleanQ);
+  const hasImage = imageBase64.length > 50;
+  const needVisionFirst = hasImage && (isGenericExplain || cleanQ.length < 10);
+
+  if (!cleanQ && !hasImage) {
+    return Response.json({ success: false, error: "Missing question or imageBase64" }, { status: 400, headers: CORS_HEADERS });
+  }
+
+  const systemContent = isMCQ
+    ? 'You are GP, an exact multilingual exam solver (Gujarati, Hindi, English, and all world languages). Write "Fact: <1 concise sentence>" FIRST, then "Answer: **(Letter) Exact Option Text**" verbatim.'
+    : "You are GP, a fast multilingual academic AI assistant. Output the **Direct Answer** in bold first, then a concise explanation.";
+
+  const textPrompt = isMCQ
+    ? `Analyze carefully in the question's original language and verify ALL options word-for-word before choosing.\nWrite "Fact:" with ONE brief sentence verifying the answer, then "Answer: **(Letter) Exact Option Text**" verbatim.\n\n${cleanQ}`
+    : `${cleanQ}\n\nState the **Direct Answer** in bold first, followed by a concise ${isExplain ? "step-by-step " : ""}explanation.`;
+
+  const groqKeys = parseKeys(process.env.GROQ_API_KEYS || process.env.GROQ_API_KEY);
+  const geminiKeys = parseKeys(process.env.GEMINI_API_KEYS || process.env.GEMINI_API_KEY);
+  const openrouterKeys = parseKeys(process.env.OPENROUTER_API_KEY);
+  const kiloKeys = parseKeys(process.env.KILO_API_KEY);
+
+  // 1. Server-Managed Keys (Zero wait, hidden securely on Vercel!)
+  if (needVisionFirst) {
+    for (const key of geminiKeys) {
+      const gRes = await callGemini(
+        key,
+        "Solve the question shown in the image accurately in its original language. Write Fact: (1 concise sentence) then Answer: **(Letter) Exact Option Text** if MCQ, or **Direct Answer** first.",
+        imageBase64,
+        isExplain
+      );
+      if (gRes) return Response.json({ success: true, ...gRes }, { status: 200, headers: CORS_HEADERS });
+    }
+    const dataUrl = imageBase64.startsWith("data:") ? imageBase64 : `data:image/jpeg;base64,${imageBase64}`;
+    const visMessages = [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "Read and solve the question in this image accurately in its original language." },
+          { type: "image_url", image_url: { url: dataUrl } }
+        ]
+      }
+    ];
+    for (const key of groqKeys) {
+      const ans = await callOpenAICompat(
+        "https://api.groq.com/openai/v1/chat/completions",
+        "meta-llama/llama-4-scout-17b-16e-instruct",
+        visMessages,
+        900,
+        key
+      );
+      if (ans) return Response.json({ success: true, answer: ans, provider: "groq:vision" }, { status: 200, headers: CORS_HEADERS });
+    }
+  } else {
+    const textMessages = [
+      { role: "system", content: systemContent },
+      { role: "user", content: textPrompt }
+    ];
+    for (const key of groqKeys) {
+      const ans = await callOpenAICompat(
+        "https://api.groq.com/openai/v1/chat/completions",
+        "llama-3.3-70b-versatile",
+        textMessages,
+        isExplain ? 1000 : 600,
+        key
+      );
+      if (ans) return Response.json({ success: true, answer: ans, provider: "groq:llama-3.3-70b" }, { status: 200, headers: CORS_HEADERS });
+    }
+    for (const key of geminiKeys) {
+      const gRes = await callGemini(key, textPrompt, null, isExplain);
+      if (gRes) return Response.json({ success: true, ...gRes }, { status: 200, headers: CORS_HEADERS });
+    }
+    for (const key of openrouterKeys) {
+      const ans = await callOpenAICompat("https://openrouter.ai/api/v1/chat/completions", "openrouter/free", textMessages, 900, key);
+      if (ans) return Response.json({ success: true, answer: ans, provider: "openrouter:free" }, { status: 200, headers: CORS_HEADERS });
+    }
+    for (const key of kiloKeys) {
+      const ans = await callOpenAICompat("https://ai-gateway.kilo.ai/api/v1/chat/completions", "nvidia/nemotron-3.5-lightning:free", textMessages, 1800, key, { reasoning: { effort: "low" } });
+      if (ans) return Response.json({ success: true, answer: ans, provider: "kilo:key" }, { status: 200, headers: CORS_HEADERS });
+    }
+  }
+
+  // 2. Cloud Auto-API Fallback (runs from Vercel datacenter IP, independent of user browser IP)
+  if (needVisionFirst || (hasImage && isGenericExplain)) {
+    const dataUrl = imageBase64.startsWith("data:") ? imageBase64 : `data:image/jpeg;base64,${imageBase64}`;
+    const visPrompt = `You are GP, an accurate multilingual exam solver (English, Gujarati, Hindi, etc.).
+Look closely at the image and read every word accurately in its original language.
+- If MCQ options exist: first write "Fact:" (1 concise sentence), then "Answer: **(Letter) Exact Option Text**".
+- If no options exist: write **Direct Answer** in bold first, followed by brief steps.`;
+    const visMessages = [
+      { role: "user", content: [{ type: "text", text: visPrompt }, { type: "image_url", image_url: { url: dataUrl } }] }
+    ];
+    const ovhVisModels = [
+      ["Qwen2.5-VL-72B-Instruct", 900],
+      ["Qwen3.8-27B", 1600],
+      ["nemotron3-omni-30b", 1400],
+      ["Qwen3.6-27B", 1600],
+      ["gemma-4-26b-a4b", 1400],
+      ["Mistral-Small-3.2-24B-Instruct-2506", 900]
+    ];
+    const start = ovhIdx++ % ovhVisModels.length;
+    for (let i = 0; i < 3; i++) {
+      const [m, tok] = ovhVisModels[(start + i) % ovhVisModels.length];
+      const ans = await callOpenAICompat("https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions", m, visMessages, tok, "", {}, 14000);
+      if (ans) return Response.json({ success: true, answer: ans, provider: `ovh-vis:${m}` }, { status: 200, headers: CORS_HEADERS });
+    }
+    const kiloVis = await callOpenAICompat(
+      "https://ai-gateway.kilo.ai/api/v1/chat/completions",
+      "nvidia/nemotron-3.5-super-vl:free",
+      visMessages,
+      700,
+      "",
+      { reasoning: { enabled: false } },
+      12000
+    );
+    if (kiloVis) return Response.json({ success: true, answer: kiloVis, provider: "kilo-vis:super-vl" }, { status: 200, headers: CORS_HEADERS });
+  } else {
+    const textMessages = [
+      { role: "system", content: systemContent },
+      { role: "user", content: textPrompt }
+    ];
+    const ovhTextModels = [
+      ["DeepSeek-V4.1-Flash-1017", 1600],
+      ["Qwen3.8-27B", 1800],
+      ["Qwen2.5-VL-72B-Instruct", 800],
+      ["Mistral-Small-3.2-24B-Instruct-2506", 800],
+      ["gpt-oss-120b", 1600],
+      ["Meta-Llama-3_3-70B-Instruct", 800]
+    ];
+    const preferOvh = (rrIdx++ % 2 === 0);
+    if (!preferOvh) {
+      const kiloAns = await callOpenAICompat(
+        "https://ai-gateway.kilo.ai/api/v1/chat/completions",
+        "nvidia/nemotron-3.5-lightning:free",
+        textMessages,
+        2400,
+        "",
+        { reasoning: { effort: "low" } },
+        15000
+      );
+      if (kiloAns) return Response.json({ success: true, answer: kiloAns, provider: "kilo:lightning" }, { status: 200, headers: CORS_HEADERS });
+    }
+    const start = ovhIdx++ % ovhTextModels.length;
+    for (let i = 0; i < 3; i++) {
+      const [m, tok] = ovhTextModels[(start + i) % ovhTextModels.length];
+      const ans = await callOpenAICompat("https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions", m, textMessages, tok, "", {}, 12000);
+      if (ans) return Response.json({ success: true, answer: ans, provider: `ovh:${m}` }, { status: 200, headers: CORS_HEADERS });
+    }
+    if (preferOvh) {
+      const kiloAns = await callOpenAICompat(
+        "https://ai-gateway.kilo.ai/api/v1/chat/completions",
+        "nvidia/nemotron-3.5-lightning:free",
+        textMessages,
+        2400,
+        "",
+        { reasoning: { effort: "low" } },
+        15000
+      );
+      if (kiloAns) return Response.json({ success: true, answer: kiloAns, provider: "kilo:lightning" }, { status: 200, headers: CORS_HEADERS });
+    }
+    const pollAns = await callPollinations(systemContent, textPrompt);
+    if (pollAns) return Response.json({ success: true, answer: pollAns, provider: "pollinations" }, { status: 200, headers: CORS_HEADERS });
+  }
+
+  return Response.json({ success: false, error: "Backend providers busy" }, { status: 503, headers: CORS_HEADERS });
+}

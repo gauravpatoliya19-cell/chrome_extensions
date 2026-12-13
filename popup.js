@@ -9,14 +9,16 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Show active AI mode & last cut image if stored
   statusBadge.className = "status-indicator status-ok";
-  statusBadge.innerHTML = `<span>✓</span><span>Auto-API Active (Multi-Provider)</span>`;
+  statusBadge.innerHTML = `<span>☁️</span><span>Cloud AI Backend Active</span>`;
   chrome.storage.local.get(["gp_api_key", "gp_gemini_key", "gp_backend_url"], (kData) => {
     const k = (kData.gp_api_key || kData.gp_gemini_key || "").trim();
-    const bUrl = (kData.gp_backend_url || "").trim();
+    const bUrl = (kData.gp_backend_url || "https://chromeextensions-seven.vercel.app/api/solve").trim();
     if (k.length > 16 && !/DEFAULT/i.test(k)) {
       statusBadge.innerHTML = `<span>⚡</span><span>Personal Fast Key Active</span>`;
     } else if (/^https?:\/\//i.test(bUrl)) {
       statusBadge.innerHTML = `<span>☁️</span><span>Cloud AI Backend Active</span>`;
+    } else {
+      statusBadge.innerHTML = `<span>✓</span><span>Auto-API Active (Multi-Provider)</span>`;
     }
   });
 

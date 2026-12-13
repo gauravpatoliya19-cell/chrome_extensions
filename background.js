@@ -1,8 +1,8 @@
-// Background Service Worker - GP AI Exam Solver (v2.8.48)
-// Multi-Provider Auto-API + Custom Vercel / Cloudflare Worker Backend Support
+// Background Service Worker - GP AI Exam Solver (v2.8.49)
+// Default Vercel AI Backend + Multi-Provider Auto-API Fallback
 
-const GP_SCRIPT_VERSION = "2.8.48";
-const DEFAULT_GP_BACKEND_URL = "";
+const GP_SCRIPT_VERSION = "2.8.49";
+const DEFAULT_GP_BACKEND_URL = "https://chromeextensions-seven.vercel.app/api/solve";
 
 function isInjectableUrl(url) {
   if (!url) return false;
@@ -1032,7 +1032,7 @@ function isKiloPromoReady() {
 function getCacheKey(cleanQ, imageBase64) {
   const qPart = (cleanQ || "").toLowerCase().replace(/\s+/g, " ").trim().slice(0, 220);
   const imgPart = imageBase64 ? `${imageBase64.length}:${imageBase64.slice(0, 48)}` : "";
-  return `v2.8.48::${qPart}__${imgPart}`;
+  return `v2.8.49::${qPart}__${imgPart}`;
 }
 
 async function hydratePersistentCache() {

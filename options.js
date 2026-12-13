@@ -10,10 +10,12 @@ document.addEventListener("DOMContentLoaded", () => {
   const activeEngineBadge = document.getElementById("activeEngineBadge");
   const statusEl = document.getElementById("status");
 
+  const DEFAULT_BACKEND = "https://chromeextensions-seven.vercel.app/api/solve";
+
   const updateBadge = (keyStr, urlStr) => {
     if (!activeEngineBadge) return;
     const cleanedKey = (keyStr || "").trim();
-    const cleanedUrl = (urlStr || "").trim();
+    const cleanedUrl = (urlStr || DEFAULT_BACKEND).trim();
     if (cleanedKey.length > 16 && !/DEFAULT/i.test(cleanedKey)) {
       activeEngineBadge.style.background = "#eff6ff";
       activeEngineBadge.style.borderColor = "#bfdbfe";
@@ -23,7 +25,7 @@ document.addEventListener("DOMContentLoaded", () => {
       activeEngineBadge.style.background = "#f5f3ff";
       activeEngineBadge.style.borderColor = "#ddd6fe";
       activeEngineBadge.style.color = "#5b21b6";
-      activeEngineBadge.textContent = "☁️ Active Engine: Vercel / Cloudflare AI Backend + Auto-API Backup";
+      activeEngineBadge.textContent = "☁️ Active Engine: Vercel Cloud AI Backend + Auto-API Backup";
     } else {
       activeEngineBadge.style.background = "#ecfdf5";
       activeEngineBadge.style.borderColor = "#a7f3d0";
@@ -37,7 +39,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const merged = { ...syncData, ...localData };
       const storedKey = (merged.gp_api_key || merged.gp_gemini_key || "").trim();
       const validKey = storedKey && !/DEFAULT/i.test(storedKey) ? storedKey : "";
-      const storedUrl = (merged.gp_backend_url || "").trim();
+      const storedUrl = (merged.gp_backend_url || DEFAULT_BACKEND).trim();
       const storedSecret = (merged.gp_backend_secret || "").trim();
 
       apiKeyInput.value = validKey;
