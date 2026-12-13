@@ -1,7 +1,7 @@
-// Background Service Worker - GP AI Exam Solver (v2.8.44)
+// Background Service Worker - GP AI Exam Solver (v2.8.45)
 // Multi-Provider Auto-API (12 OVHcloud Text + 7 OVH Vision + Kilo AI + Pollinations + Chrome AI)
 
-const GP_SCRIPT_VERSION = "2.8.44";
+const GP_SCRIPT_VERSION = "2.8.45";
 
 function isInjectableUrl(url) {
   if (!url) return false;
@@ -1031,7 +1031,7 @@ function isKiloPromoReady() {
 function getCacheKey(cleanQ, imageBase64) {
   const qPart = (cleanQ || "").toLowerCase().replace(/\s+/g, " ").trim().slice(0, 220);
   const imgPart = imageBase64 ? `${imageBase64.length}:${imageBase64.slice(0, 48)}` : "";
-  return `v2.8.44::${qPart}__${imgPart}`;
+  return `v2.8.45::${qPart}__${imgPart}`;
 }
 
 async function hydratePersistentCache() {
@@ -1938,7 +1938,7 @@ async function callOVHTextModel(modelName, systemContent, promptText, timeoutMs 
     clearTimeout(timeoutId);
     if (res.status === 429 || res.status === 402) {
       recordTrace(`ovh(${modelName.slice(0, 7)})=${res.status}`);
-      markModelCooldown(cdKey, 60000);
+      markModelCooldown(cdKey, 28000);
       return null;
     }
     if (res.status === 404 || res.status === 400) {
@@ -2081,14 +2081,26 @@ ${question}`;
   const nanoRes = await callChromeBuiltInAI(systemContent, deepThinkingPrompt);
   if (nanoRes) return finalize(nanoRes);
 
-  // Final cooldown-recovery wait on Kilo if Pollinations also failed
+  // Final cooldown-recovery wait on whichever resets soonest (OVH or Kilo)
+  const ovhTextWaits = ovhCatalog.map(([m]) => Math.max(0, (MODEL_COOLDOWN_UNTIL.get(`ovh:${m}`) || 0) - Date.now())).filter((w) => w > 0);
+  const minOvhWait = ovhTextWaits.length > 0 ? Math.min(...ovhTextWaits) : 28000;
   const kiloWait = Math.max(0, KILO_PROMO_COOLDOWN_UNTIL - Date.now());
-  if (kiloWait > 0 && kiloWait <= 28000) {
-    await new Promise((r) => setTimeout(r, kiloWait + 500));
-    KILO_PROMO_COOLDOWN_UNTIL = 0;
-    MODEL_COOLDOWN_UNTIL.delete("nvidia/nemotron-3.5-lightning:free");
-    const kiloRetry = await tryKiloFast();
-    if (kiloRetry) return finalize(kiloRetry);
+  const bestWait = Math.min(28000, Math.min(minOvhWait, kiloWait > 0 ? kiloWait : 28000));
+  if (bestWait > 0) {
+    await new Promise((r) => setTimeout(r, bestWait + 400));
+  } else {
+    await new Promise((r) => setTimeout(r, 8000));
+  }
+
+  KILO_PROMO_COOLDOWN_UNTIL = 0;
+  MODEL_COOLDOWN_UNTIL.delete("nvidia/nemotron-3.5-lightning:free");
+  const kiloRetry = await tryKiloFast();
+  if (kiloRetry) return finalize(kiloRetry);
+
+  for (const [mName, tMs, maxTok] of ovhCatalog.slice(0, 3)) {
+    MODEL_COOLDOWN_UNTIL.delete(`ovh:${mName}`);
+    const ovhRetry = await callOVHTextModel(mName, systemContent, deepThinkingPrompt, tMs, maxTok);
+    if (ovhRetry) return finalize(ovhRetry);
   }
 
   return null;
