@@ -1,0 +1,10 @@
+{
+  "name": "gp-ai-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Serverless AI proxy backend for GP Chrome Extension on Vercel Fluid Compute",
+  "engines": {
+    "node": "24.x"
+  }
+}

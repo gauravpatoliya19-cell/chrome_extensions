@@ -175,6 +175,24 @@
     </div>
 
     <div class="form-group">
+      <label for="backendUrl">☁️ Own Vercel / Cloudflare Worker Backend URL (Optional)</label>
+      <input type="text" id="backendUrl" placeholder="e.g. https://gp-ai-backend.vercel.app/api/solve" />
+      <input type="password" id="backendSecret" placeholder="Optional: X-GP-Secret (only if GP_ACCESS_SECRET set on backend)" style="margin-top: 8px;" />
+      <div style="margin-top: 8px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+        <button type="button" id="testBackendBtn" class="btn" style="display: inline-block; width: auto; padding: 7px 14px; font-size: 12px; background: #7c3aed;">
+          🩺 Test Backend
+        </button>
+        <a href="https://vercel.com/new" target="_blank" rel="noopener" class="btn" style="display: inline-block; width: auto; padding: 7px 14px; font-size: 12px; background: #111827; text-decoration: none; text-align: center;">
+          ▲ Deploy gp-ai-backend on Vercel
+        </a>
+        <span id="backendStatus" style="font-size: 12px; color: #64748b;"></span>
+      </div>
+      <div class="help-text">
+        Deploy <code>gp-ai-backend</code> from GitHub on Vercel / Cloudflare Workers and set <code>GROQ_API_KEY</code> or <code>GEMINI_API_KEY</code> there so all extension users get fast answers without entering keys.
+      </div>
+    </div>
+
+    <div class="form-group">
       <label for="modelSelect">Preferred Gemini Model (used with AIza... keys)</label>
       <select id="modelSelect">
         <option value="gemini-2.5-flash" selected>Gemini 2.5 Flash (Recommended - Fastest & Free)</option>

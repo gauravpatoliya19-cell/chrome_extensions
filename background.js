@@ -1,7 +1,8 @@
-// Background Service Worker - GP AI Exam Solver (v2.8.47)
-// Multi-Provider Auto-API (12 OVHcloud Text + 7 OVH Vision + Kilo AI + Pollinations + Chrome AI)
+// Background Service Worker - GP AI Exam Solver (v2.8.48)
+// Multi-Provider Auto-API + Custom Vercel / Cloudflare Worker Backend Support
 
-const GP_SCRIPT_VERSION = "2.8.47";
+const GP_SCRIPT_VERSION = "2.8.48";
+const DEFAULT_GP_BACKEND_URL = "";
 
 function isInjectableUrl(url) {
   if (!url) return false;
@@ -1031,7 +1032,7 @@ function isKiloPromoReady() {
 function getCacheKey(cleanQ, imageBase64) {
   const qPart = (cleanQ || "").toLowerCase().replace(/\s+/g, " ").trim().slice(0, 220);
   const imgPart = imageBase64 ? `${imageBase64.length}:${imageBase64.slice(0, 48)}` : "";
-  return `v2.8.47::${qPart}__${imgPart}`;
+  return `v2.8.48::${qPart}__${imgPart}`;
 }
 
 async function hydratePersistentCache() {
@@ -1088,10 +1089,10 @@ async function handleSolveQuestion(question, imageBase64, pageContext = {}) {
     }
   }
 
-  // 3. Prepare MCQ structure once, then try user-provided Personal Key(s) if configured (Gemini, Groq, OpenRouter, Kilo)
+  // 3. Prepare MCQ structure once, then try user-provided Personal Key(s) or Custom Backend if configured
   const data = await new Promise((resolve) => {
-    chrome.storage.sync.get(["gp_api_key", "gp_model"], (syncData) => {
-      chrome.storage.local.get(["gp_api_key", "gp_model", "gp_gemini_key"], (localData) => {
+    chrome.storage.sync.get(["gp_api_key", "gp_model", "gp_backend_url", "gp_backend_secret"], (syncData) => {
+      chrome.storage.local.get(["gp_api_key", "gp_model", "gp_gemini_key", "gp_backend_url", "gp_backend_secret"], (localData) => {
         resolve({ ...syncData, ...localData });
       });
     });
@@ -1154,6 +1155,30 @@ async function handleSolveQuestion(question, imageBase64, pageContext = {}) {
           return { success: true, answer: instantAns };
         }
       }
+    }
+  }
+
+  // 4B. Own Vercel / Cloudflare Worker AI Backend (no client API key needed for Store users!)
+  const backendUrl = (data.gp_backend_url || DEFAULT_GP_BACKEND_URL || "").trim();
+  const backendSecret = (data.gp_backend_secret || "").trim();
+  if (/^https?:\/\//i.test(backendUrl)) {
+    try {
+      const bRes = await solveViaCustomBackend(
+        backendUrl,
+        backendSecret,
+        queryToSolve || cleanQ,
+        imageBase64,
+        isExplainRequest,
+        isMCQ,
+        parsedMCQ.options,
+        pageContext
+      );
+      if (bRes && bRes.success && bRes.answer) {
+        if (cacheKey) setAnswerCache(cacheKey, bRes.answer);
+        return bRes;
+      }
+    } catch (e) {
+      recordTrace(`backend-err:${e?.message || e}`);
     }
   }
 
@@ -2189,6 +2214,50 @@ async function solveWithPersonalKeys(question, imageBase64, keys, preferredModel
     }
   }
   return { success: false, error: "Personal API keys failed or exceeded quota." };
+}
+
+// Own Vercel / Cloudflare Worker AI Backend Proxy
+async function solveViaCustomBackend(rawUrl, secret, question, imageBase64, isExplain = false, isMCQ = false, parsedOptions = [], pageContext = {}) {
+  let targetUrl = rawUrl.trim().replace(/\/+$/, "");
+  if (!/\/api\/solve$/i.test(targetUrl) && /^https?:\/\/[^/]+$/i.test(targetUrl)) {
+    targetUrl += "/api/solve";
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), imageBase64 ? 26000 : 18000);
+  try {
+    const headers = { "Content-Type": "application/json" };
+    if (secret) headers["X-GP-Secret"] = secret;
+
+    const res = await fetch(targetUrl, {
+      method: "POST",
+      headers,
+      signal: controller.signal,
+      body: JSON.stringify({
+        question: question || "",
+        imageBase64: imageBase64 || "",
+        isExplain,
+        isMCQ,
+        options: parsedOptions,
+        pageContext
+      })
+    });
+    clearTimeout(timeoutId);
+    if (!res.ok) {
+      recordTrace(`backend=${res.status}`);
+      return null;
+    }
+    const data = await res.json();
+    const rawAns = data?.answer?.trim();
+    if (data?.success && rawAns && rawAns.length > 2) {
+      const formatted = isMCQ ? formatAndVerifyMCQAnswer(rawAns, parsedOptions) : rawAns;
+      return { success: true, answer: formatted };
+    }
+  } catch (e) {
+    clearTimeout(timeoutId);
+    recordTrace(`backend=${e?.name === "AbortError" ? "timeout" : (e?.message || "err")}`);
+  }
+  return null;
 }
 
 // Optional Cloud Gemini (Vision + Text) with fast timeout
