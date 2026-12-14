@@ -721,6 +721,7 @@
     if (isCropping) return;
     isCropping = true;
     document.getElementById("gp-kater-btn")?.classList.remove("gp-kater-expanded");
+    safeSendMessage({ action: "WARMUP_BACKEND" });
 
     const overlay = document.createElement("div");
     overlay.id = "gp-crop-overlay";
@@ -1004,7 +1005,7 @@
             // Fast Image Processing: Compact downscale for rapid upload & AI inference
             let targetW = Math.max(1, Math.round(cropWidth));
             let targetH = Math.max(1, Math.round(cropHeight));
-            const MAX_DIM = 680;
+            const MAX_DIM = 600;
             if (targetW > MAX_DIM || targetH > MAX_DIM) {
               const ratio = Math.min(MAX_DIM / targetW, MAX_DIM / targetH);
               targetW = Math.max(1, Math.round(targetW * ratio));
@@ -1031,7 +1032,7 @@
             );
 
             // Compact JPEG for fast upload
-            dataUrlResult = canvas.toDataURL("image/jpeg", 0.78);
+            dataUrlResult = canvas.toDataURL("image/jpeg", 0.68);
             imageBase64 = dataUrlResult.split(",")[1];
 
             // STORE CUT IMAGE IN CHROME STORAGE & MEMORY
@@ -1143,6 +1144,12 @@
       }
     }
 
+    // Step A-2: Instant Offline Guard so slow/offline devices don't hang
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      renderAnswer("**No Internet Connection**\n\nYour device appears offline. Basic math expressions still work offline; please check your internet connection and click **Explain it** to retry.");
+      return;
+    }
+
     // Step B: Send to Background Service Worker (GP Engine)
     const pageContext = {
       title: document.title || "",
@@ -1214,7 +1221,7 @@
         <div class="gp-qai-brand">
           <div class="gp-qai-logo"></div>
           <span>GP</span>
-          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.49</span>
+          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.50</span>
         </div>
 
         <div class="gp-qai-drag-handle" id="gp-drag-dots-handle" title="Drag to move in all directions">
@@ -1817,7 +1824,7 @@
           syncKaterVisibility(true);
         }
         if (typeof sendResponse === "function") {
-          sendResponse({ ok: true, version: "2.8.49" });
+          sendResponse({ ok: true, version: "2.8.50" });
         }
         return false;
       };

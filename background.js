@@ -1,7 +1,7 @@
 // Background Service Worker - GP AI Exam Solver (v2.8.49)
 // Default Vercel AI Backend + Multi-Provider Auto-API Fallback
 
-const GP_SCRIPT_VERSION = "2.8.49";
+const GP_SCRIPT_VERSION = "2.8.50";
 const DEFAULT_GP_BACKEND_URL = "https://chromeextensions-seven.vercel.app/api/solve";
 
 function isInjectableUrl(url) {
@@ -238,7 +238,41 @@ if (chrome.commands?.onCommand) {
   });
 }
 
+let LAST_WARMUP_AT = 0;
+
+async function warmupBackend() {
+  const now = Date.now();
+  if (now - LAST_WARMUP_AT < 12000) return false;
+  LAST_WARMUP_AT = now;
+  try {
+    const data = await new Promise((resolve) => {
+      chrome.storage.sync.get(["gp_backend_url"], (syncData) => {
+        chrome.storage.local.get(["gp_backend_url"], (localData) => {
+          resolve({ ...syncData, ...localData });
+        });
+      });
+    });
+    const rawUrl = (data.gp_backend_url || DEFAULT_GP_BACKEND_URL || "").trim();
+    if (!/^https?:\/\//i.test(rawUrl)) return false;
+    const healthUrl = rawUrl.replace(/\/+$/, "").replace(/\/api\/solve$/i, "/api/health");
+    const controller = new AbortController();
+    const tid = setTimeout(() => controller.abort(), 4500);
+    await fetch(healthUrl, { method: "GET", cache: "no-store", signal: controller.signal });
+    clearTimeout(tid);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  if (request.action === "WARMUP_BACKEND") {
+    warmupBackend()
+      .then((ok) => sendResponse({ success: ok }))
+      .catch(() => sendResponse({ success: false }));
+    return true;
+  }
+
   if (request.action === "SYNC_KATER_ALL_TABS") {
     broadcastToAllTabs({ action: request.subAction || "SYNC_KATER_VISIBILITY" })
       .then(() => sendResponse({ success: true }))
@@ -1001,7 +1035,7 @@ const EXAM_KNOWLEDGE_BASE = [
 ];
 
 const ANSWER_CACHE = new Map();
-const MAX_CACHE_ENTRIES = 60;
+const MAX_CACHE_ENTRIES = 150;
 const MODEL_COOLDOWN_UNTIL = new Map();
 let KILO_PROMO_COOLDOWN_UNTIL = 0;
 let POLLINATIONS_NEXT_READY_AT = 0;
@@ -1032,7 +1066,7 @@ function isKiloPromoReady() {
 function getCacheKey(cleanQ, imageBase64) {
   const qPart = (cleanQ || "").toLowerCase().replace(/\s+/g, " ").trim().slice(0, 220);
   const imgPart = imageBase64 ? `${imageBase64.length}:${imageBase64.slice(0, 48)}` : "";
-  return `v2.8.49::${qPart}__${imgPart}`;
+  return `v2.8.50::${qPart}__${imgPart}`;
 }
 
 async function hydratePersistentCache() {
@@ -1060,7 +1094,7 @@ function setAnswerCache(key, answer) {
   }
   ANSWER_CACHE.set(key, answer);
   try {
-    const recent = Array.from(ANSWER_CACHE.entries()).slice(-40);
+    const recent = Array.from(ANSWER_CACHE.entries()).slice(-120);
     chrome.storage.local.set({ gp_recent_cache: recent });
   } catch (e) {}
 }
@@ -1159,15 +1193,19 @@ async function handleSolveQuestion(question, imageBase64, pageContext = {}) {
   }
 
   // 4B. Own Vercel / Cloudflare Worker AI Backend (no client API key needed for Store users!)
+  const isGenericExplain = /^explain the solution in step-by-step detail/i.test(cleanQ);
   const backendUrl = (data.gp_backend_url || DEFAULT_GP_BACKEND_URL || "").trim();
   const backendSecret = (data.gp_backend_secret || "").trim();
   if (/^https?:\/\//i.test(backendUrl)) {
     try {
+      const textQuery = (queryToSolve || cleanQ || "").trim();
+      const referencesVisual = /\b(figure|diagram|graph|chart|table|circuit|map|image|picture|shown|above|below|given|shaded|triangle|circle|angle|pattern|matrix|mirror|water image|paper folding|dice|cube)\b/i.test(textQuery);
+      const canSkipHeavyImage = Boolean(imageBase64) && !isGenericExplain && textQuery.length >= 10 && !referencesVisual;
       const bRes = await solveViaCustomBackend(
         backendUrl,
         backendSecret,
         queryToSolve || cleanQ,
-        imageBase64,
+        canSkipHeavyImage ? "" : imageBase64,
         isExplainRequest,
         isMCQ,
         parsedMCQ.options,
@@ -1177,13 +1215,28 @@ async function handleSolveQuestion(question, imageBase64, pageContext = {}) {
         if (cacheKey) setAnswerCache(cacheKey, bRes.answer);
         return bRes;
       }
+      if (canSkipHeavyImage && imageBase64) {
+        const bVisRes = await solveViaCustomBackend(
+          backendUrl,
+          backendSecret,
+          queryToSolve || cleanQ,
+          imageBase64,
+          isExplainRequest,
+          isMCQ,
+          parsedMCQ.options,
+          pageContext
+        );
+        if (bVisRes && bVisRes.success && bVisRes.answer) {
+          if (cacheKey) setAnswerCache(cacheKey, bVisRes.answer);
+          return bVisRes;
+        }
+      }
     } catch (e) {
       recordTrace(`backend-err:${e?.message || e}`);
     }
   }
 
   // 5. Quota-Conserving Sequential AI Solver (HTML Text AI FIRST whenever text exists; Vision for image-only crops)
-  const isGenericExplain = /^explain the solution in step-by-step detail/i.test(cleanQ);
   let triedVision = false;
   const effectiveHint = isGenericExplain ? "" : cleanQ;
 
@@ -2225,39 +2278,56 @@ async function solveViaCustomBackend(rawUrl, secret, question, imageBase64, isEx
     targetUrl += "/api/solve";
   }
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), imageBase64 ? 26000 : 18000);
-  try {
-    const headers = { "Content-Type": "application/json" };
-    if (secret) headers["X-GP-Secret"] = secret;
+  const headers = { "Content-Type": "application/json" };
+  if (secret) headers["X-GP-Secret"] = secret;
 
-    const res = await fetch(targetUrl, {
-      method: "POST",
-      headers,
-      signal: controller.signal,
-      body: JSON.stringify({
-        question: question || "",
-        imageBase64: imageBase64 || "",
-        isExplain,
-        isMCQ,
-        options: parsedOptions,
-        pageContext
-      })
-    });
-    clearTimeout(timeoutId);
-    if (!res.ok) {
-      recordTrace(`backend=${res.status}`);
+  const payloadBody = JSON.stringify({
+    question: question || "",
+    imageBase64: imageBase64 || "",
+    isExplain,
+    isMCQ,
+    options: parsedOptions,
+    pageContext
+  });
+
+  // Adaptive timeouts for slow/medium connections + 1 fast retry on transient network drops
+  const timeoutMs = imageBase64 ? 36000 : 25000;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(targetUrl, {
+        method: "POST",
+        headers,
+        signal: controller.signal,
+        body: payloadBody
+      });
+      clearTimeout(timeoutId);
+      if (!res.ok) {
+        recordTrace(`backend=${res.status}`);
+        if (attempt === 0 && res.status >= 500) {
+          await new Promise((r) => setTimeout(r, 700));
+          continue;
+        }
+        return null;
+      }
+      const data = await res.json();
+      const rawAns = data?.answer?.trim();
+      if (data?.success && rawAns && rawAns.length > 2) {
+        const formatted = isMCQ ? formatAndVerifyMCQAnswer(rawAns, parsedOptions) : rawAns;
+        return { success: true, answer: formatted };
+      }
+      return null;
+    } catch (e) {
+      clearTimeout(timeoutId);
+      const isAbort = e?.name === "AbortError";
+      recordTrace(`backend=${isAbort ? "timeout" : (e?.message || "err")}`);
+      if (attempt === 0 && !isAbort) {
+        await new Promise((r) => setTimeout(r, 700));
+        continue;
+      }
       return null;
     }
-    const data = await res.json();
-    const rawAns = data?.answer?.trim();
-    if (data?.success && rawAns && rawAns.length > 2) {
-      const formatted = isMCQ ? formatAndVerifyMCQAnswer(rawAns, parsedOptions) : rawAns;
-      return { success: true, answer: formatted };
-    }
-  } catch (e) {
-    clearTimeout(timeoutId);
-    recordTrace(`backend=${e?.name === "AbortError" ? "timeout" : (e?.message || "err")}`);
   }
   return null;
 }
