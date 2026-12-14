@@ -1135,22 +1135,20 @@
       </div>
     `;
 
-    // Step A: Check instant math (0.001s)
-    if (cleanQ) {
-      const mathCheck = tryInstantMath(cleanQ);
-      if (mathCheck.isMath) {
-        renderAnswer(mathCheck.answer);
-        return;
-      }
-    }
-
-    // Step A-2: Instant Offline Guard so slow/offline devices don't hang
+    // Step A: Offline Guard & Offline Math (online requests go strictly through Vercel Backend)
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      if (cleanQ) {
+        const mathCheck = tryInstantMath(cleanQ);
+        if (mathCheck.isMath) {
+          renderAnswer(mathCheck.answer);
+          return;
+        }
+      }
       renderAnswer("**No Internet Connection**\n\nYour device appears offline. Basic math expressions still work offline; please check your internet connection and click **Explain it** to retry.");
       return;
     }
 
-    // Step B: Send to Background Service Worker (GP Engine)
+    // Step B: Send to Background Service Worker (GP Engine -> Vercel Backend)
     const pageContext = {
       title: document.title || "",
       url: location.href || "",
@@ -1221,7 +1219,7 @@
         <div class="gp-qai-brand">
           <div class="gp-qai-logo"></div>
           <span>GP</span>
-          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.50</span>
+          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.51</span>
         </div>
 
         <div class="gp-qai-drag-handle" id="gp-drag-dots-handle" title="Drag to move in all directions">
@@ -1824,7 +1822,7 @@
           syncKaterVisibility(true);
         }
         if (typeof sendResponse === "function") {
-          sendResponse({ ok: true, version: "2.8.50" });
+          sendResponse({ ok: true, version: "2.8.51" });
         }
         return false;
       };

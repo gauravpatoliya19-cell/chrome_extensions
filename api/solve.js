@@ -3,7 +3,8 @@ export const maxDuration = 60;
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-GP-Secret"
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-GP-Secret",
+  "Cache-Control": "no-store"
 };
 
 let rrIdx = 0;
@@ -176,7 +177,8 @@ export async function POST(request) {
   const isMCQ = Boolean(body?.isMCQ);
   const isGenericExplain = /^explain the solution in step-by-step detail/i.test(cleanQ);
   const hasImage = imageBase64.length > 50;
-  const needVisionFirst = hasImage && (isGenericExplain || cleanQ.length < 10);
+  const referencesVisual = /\b(figure|diagram|graph|chart|table|circuit|map|image|picture|shown|above|below|given|shaded|triangle|circle|angle|pattern|matrix|mirror|water image|paper folding|dice|cube)\b/i.test(cleanQ);
+  const needVisionFirst = hasImage && (isGenericExplain || cleanQ.length < 10 || referencesVisual);
 
   if (!cleanQ && !hasImage) {
     return Response.json({ success: false, error: "Missing question or imageBase64" }, { status: 400, headers: CORS_HEADERS });

@@ -1,7 +1,7 @@
 // Background Service Worker - GP AI Exam Solver (v2.8.49)
 // Default Vercel AI Backend + Multi-Provider Auto-API Fallback
 
-const GP_SCRIPT_VERSION = "2.8.50";
+const GP_SCRIPT_VERSION = "2.8.51";
 const DEFAULT_GP_BACKEND_URL = "https://chromeextensions-seven.vercel.app/api/solve";
 
 function isInjectableUrl(url) {
@@ -1066,7 +1066,7 @@ function isKiloPromoReady() {
 function getCacheKey(cleanQ, imageBase64) {
   const qPart = (cleanQ || "").toLowerCase().replace(/\s+/g, " ").trim().slice(0, 220);
   const imgPart = imageBase64 ? `${imageBase64.length}:${imageBase64.slice(0, 48)}` : "";
-  return `v2.8.50::${qPart}__${imgPart}`;
+  return `v2.8.51::${qPart}__${imgPart}`;
 }
 
 async function hydratePersistentCache() {
@@ -1114,8 +1114,8 @@ async function handleSolveQuestion(question, imageBase64, pageContext = {}) {
     return { success: true, answer: ANSWER_CACHE.get(cacheKey) };
   }
 
-  // 2. Instant Math Engine (0.001s, 0 API calls)
-  if (cleanQ && !isExplainRequest) {
+  // 2. Offline-Only Instant Math Engine (when offline; online requests go to Vercel Backend)
+  if (typeof navigator !== "undefined" && navigator.onLine === false && cleanQ && !isExplainRequest) {
     const mathRes = trySolveMath(cleanQ);
     if (mathRes) {
       if (cacheKey) setAnswerCache(cacheKey, mathRes);
@@ -1167,32 +1167,7 @@ async function handleSolveQuestion(question, imageBase64, pageContext = {}) {
     }
   }
 
-  // 4. Instant High-Confidence Local Knowledge Base Pre-check (0.001s)
-  const hasNegationOrStatements = /\b(not|except|incorrect|false|other than|apart from|wrong|neither|world|earth)\b/i.test(cleanQ) || /\b1[\.\)]\s+.+\b2[\.\)]\s+/s.test(cleanQ);
-  if (!isExplainRequest && !hasNegationOrStatements && cleanQ && cleanQ.length > 4) {
-    const normCheck = (isMCQ ? parsedMCQ.question : cleanQ).toLowerCase();
-    for (const entry of EXAM_KNOWLEDGE_BASE) {
-      const matchedTriggers = entry.triggers.filter((t) => normCheck.includes(t));
-      if (matchedTriggers.length === entry.triggers.length && entry.triggers.length >= 2) {
-        if (isMCQ) {
-          const optMatch = parsedMCQ.options.find((opt) =>
-            entry.keywords.some((kw) => opt.text.toLowerCase().includes(kw))
-          );
-          if (optMatch) {
-            const instantAns = `**Direct Answer: (${optMatch.letter}) ${optMatch.text}**\n\n**Explanation:** ${entry.explanation}`;
-            if (cacheKey) setAnswerCache(cacheKey, instantAns);
-            return { success: true, answer: instantAns };
-          }
-        } else {
-          const instantAns = `**Direct Answer: ${entry.preferredOption}**\n\n**Explanation:** ${entry.explanation}`;
-          if (cacheKey) setAnswerCache(cacheKey, instantAns);
-          return { success: true, answer: instantAns };
-        }
-      }
-    }
-  }
-
-  // 4B. Own Vercel / Cloudflare Worker AI Backend (no client API key needed for Store users!)
+  // 4. All online requests route strictly through Vercel Backend (no local KB / browser-side OVH fallback)
   const isGenericExplain = /^explain the solution in step-by-step detail/i.test(cleanQ);
   const backendUrl = (data.gp_backend_url || DEFAULT_GP_BACKEND_URL || "").trim();
   const backendSecret = (data.gp_backend_secret || "").trim();
@@ -1234,9 +1209,22 @@ async function handleSolveQuestion(question, imageBase64, pageContext = {}) {
     } catch (e) {
       recordTrace(`backend-err:${e?.message || e}`);
     }
+
+    // Strict Vercel-backend mode: if offline/unreachable, fall back only to math if pure math, else ask to retry
+    if (cleanQ && !isExplainRequest) {
+      const mathFallback = trySolveMath(cleanQ);
+      if (mathFallback) {
+        if (cacheKey) setAnswerCache(cacheKey, mathFallback);
+        return { success: true, answer: mathFallback };
+      }
+    }
+    return {
+      success: true,
+      answer: "**Live AI Busy — Retrying Vercel Backend**\n\nYour internet connection or the Vercel AI backend was temporarily unreachable. Please click **Explain it** to retry."
+    };
   }
 
-  // 5. Quota-Conserving Sequential AI Solver (HTML Text AI FIRST whenever text exists; Vision for image-only crops)
+  // 5. Fallback only if user explicitly cleared Vercel Backend URL in Options
   let triedVision = false;
   const effectiveHint = isGenericExplain ? "" : cleanQ;
 
@@ -2290,9 +2278,10 @@ async function solveViaCustomBackend(rawUrl, secret, question, imageBase64, isEx
     pageContext
   });
 
-  // Adaptive timeouts for slow/medium connections + 1 fast retry on transient network drops
+  // Adaptive timeouts for slow/medium connections + automatic retries on transient drops
   const timeoutMs = imageBase64 ? 36000 : 25000;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  const retryDelays = [600, 1400];
+  for (let attempt = 0; attempt < 3; attempt++) {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -2305,8 +2294,8 @@ async function solveViaCustomBackend(rawUrl, secret, question, imageBase64, isEx
       clearTimeout(timeoutId);
       if (!res.ok) {
         recordTrace(`backend=${res.status}`);
-        if (attempt === 0 && res.status >= 500) {
-          await new Promise((r) => setTimeout(r, 700));
+        if (attempt < 2 && res.status >= 500) {
+          await new Promise((r) => setTimeout(r, retryDelays[attempt]));
           continue;
         }
         return null;
@@ -2322,8 +2311,8 @@ async function solveViaCustomBackend(rawUrl, secret, question, imageBase64, isEx
       clearTimeout(timeoutId);
       const isAbort = e?.name === "AbortError";
       recordTrace(`backend=${isAbort ? "timeout" : (e?.message || "err")}`);
-      if (attempt === 0 && !isAbort) {
-        await new Promise((r) => setTimeout(r, 700));
+      if (attempt < 2 && !isAbort) {
+        await new Promise((r) => setTimeout(r, retryDelays[attempt]));
         continue;
       }
       return null;
