@@ -1098,6 +1098,9 @@
   position: fixed !important;
   z-index: 2147483644 !important;
   display: none;
+  visibility: visible !important;
+  opacity: 1 !important;
+  pointer-events: auto !important;
   align-items: center !important;
   gap: 5px !important;
   background: linear-gradient(135deg, #2563eb, #1d4ed8) !important;

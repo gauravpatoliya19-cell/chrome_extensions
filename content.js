@@ -1624,7 +1624,7 @@
       return false;
     };
 
-    const optSelector = "input[type='radio'], input[type='checkbox'], label, [role='radio'], [role='checkbox'], [role='option'], button, li, [tabindex], [class*='option' i], [class*='choice' i], [class*='ans' i], div";
+    const optSelector = "input[type='radio'], input[type='checkbox'], label, [role='radio'], [role='checkbox'], [role='option'], button, li, a, p, [tabindex], [class*='option' i], [class*='choice' i], [class*='ans' i], div";
     const rawItems = [];
 
     const collectCandidatesFromRoot = (rootEl, docRef, offsetX, offsetY) => {
@@ -1671,7 +1671,7 @@
         const role = (el.getAttribute && el.getAttribute("role")) || "";
         const cls = typeof el.className === "string" ? el.className : "";
         const idStr = typeof el.id === "string" ? el.id : "";
-        if (/(?:question|stem|prompt|header|title|heading|mark|score|timer|nav|palette|sidebar|submit|review|btn-next|btn-prev)/i.test(`${cls} ${idStr}`) && !/option|choice/i.test(cls)) {
+        if (/(?:question|stem|prompt|header|title|heading|mark|score|timer|nav|palette|sidebar|submit|review|btn-next|btn-prev)/i.test(`${cls} ${idStr}`) && !/option|choice|ans|opt/i.test(cls)) {
           continue;
         }
         const isSemantic =
@@ -1706,7 +1706,7 @@
           text: optText,
           isSemantic,
           isPointerCard,
-          priority: isSemantic ? 3 : (isPointerCard ? 2 : 1)
+          priority: (hasBadge ? 4 : 0) + (isSemantic ? 3 : (isPointerCard ? 2 : 1))
         });
       }
       try {
@@ -1800,18 +1800,6 @@
     }
 
     const minOptTop = Math.min(...bestCluster.map((o) => o.rect.top));
-    let qScope = lca;
-    for (let step = 0; step < 2 && qScope && qScope.parentElement && qScope.parentElement.tagName !== "BODY" && qScope.parentElement.tagName !== "HTML"; step++) {
-      const scopeText = (qScope.innerText || "").replace(/\s+/g, " ").trim();
-      const optsOnlyLen = bestCluster.reduce((acc, o) => acc + o.text.length + 3, 0);
-      if (scopeText.length <= optsOnlyLen + 25) {
-        qScope = qScope.parentElement;
-      } else {
-        break;
-      }
-    }
-
-    // Collect clean question stem lines located above minOptTop inside qScope
     const optElSet = new Set(bestCluster.map((o) => o.el));
     const isInsideOpt = (el) => {
       for (const oEl of optElSet) {
@@ -1820,44 +1808,65 @@
       return false;
     };
 
-    const stemLines = [];
     const docTarget = bestCluster[0].doc;
-    try {
-      if (typeof docTarget.createTreeWalker === "function" && typeof NodeFilter !== "undefined") {
-        const walker = docTarget.createTreeWalker(qScope || docTarget.body, NodeFilter.SHOW_TEXT, {
-          acceptNode: (node) => {
-            const p = node.parentElement;
-            if (!p || p.closest("[id^='gp-'], [class^='gp-']") || isInsideOpt(p)) return NodeFilter.FILTER_REJECT;
-            const s = (node.nodeValue || "").replace(/\s+/g, " ").trim();
-            if (!s || isNoiseLine(s)) return NodeFilter.FILTER_REJECT;
-            return NodeFilter.FILTER_ACCEPT;
-          }
-        });
-        let tn;
-        while ((tn = walker.nextNode())) {
-          const p = tn.parentElement;
-          const pr = p.getBoundingClientRect();
-          if (pr && pr.height > 0 && pr.bottom <= minOptTop + 8 && pr.top >= Math.max(0, minOptTop - 480)) {
-            const txt = tn.nodeValue.replace(/\s+/g, " ").trim();
-            if (txt && !stemLines.includes(txt)) stemLines.push(txt);
+    const collectStemLinesFromScope = (scopeEl) => {
+      if (!scopeEl) return [];
+      const found = [];
+      try {
+        if (typeof docTarget.createTreeWalker === "function" && typeof NodeFilter !== "undefined") {
+          const walker = docTarget.createTreeWalker(scopeEl, NodeFilter.SHOW_TEXT, {
+            acceptNode: (node) => {
+              const p = node.parentElement;
+              if (!p || p.closest("[id^='gp-'], [class^='gp-']") || isInsideOpt(p)) return NodeFilter.FILTER_REJECT;
+              const s = (node.nodeValue || "").replace(/\s+/g, " ").trim();
+              if (!s || isNoiseLine(s)) return NodeFilter.FILTER_REJECT;
+              return NodeFilter.FILTER_ACCEPT;
+            }
+          });
+          let tn;
+          while ((tn = walker.nextNode())) {
+            let pr = null;
+            try {
+              if (typeof docTarget.createRange === "function") {
+                const rng = docTarget.createRange();
+                rng.selectNodeContents(tn);
+                pr = rng.getBoundingClientRect();
+              }
+            } catch (e) {}
+            if (!pr || pr.height <= 0) {
+              pr = tn.parentElement?.getBoundingClientRect ? tn.parentElement.getBoundingClientRect() : null;
+            }
+            if (pr && pr.height > 0 && pr.bottom <= minOptTop + 10 && pr.top >= Math.max(-40, minOptTop - 520)) {
+              const txt = tn.nodeValue.replace(/\s+/g, " ").trim();
+              if (txt && !found.includes(txt)) found.push(txt);
+            }
           }
         }
-      }
-    } catch (e) {}
+      } catch (e) {}
 
-    // Fallback stem extraction for environments without TreeWalker or grouped elements
-    if (stemLines.length === 0 && qScope) {
-      const rawLines = (qScope.innerText || qScope.textContent || "")
-        .split(/\r?\n/)
-        .map((l) => l.replace(/\s+/g, " ").trim())
-        .filter((l) => l && !isNoiseLine(l));
-      const optTexts = new Set(bestCluster.map((o) => o.text));
-      const optLetters = new Set(bestCluster.map((o) => o.letter));
-      for (const l of rawLines) {
-        if (optTexts.has(l) || optLetters.has(l.toUpperCase())) continue;
-        if (bestCluster.some((o) => `${o.letter} ${o.text}` === l || `(${o.letter}) ${o.text}` === l)) continue;
-        stemLines.push(l);
+      if (found.length === 0) {
+        const rawLines = (scopeEl.innerText || scopeEl.textContent || "")
+          .split(/\r?\n/)
+          .map((l) => l.replace(/\s+/g, " ").trim())
+          .filter((l) => l && !isNoiseLine(l));
+        const optTexts = new Set(bestCluster.map((o) => o.text));
+        const optLetters = new Set(bestCluster.map((o) => o.letter));
+        for (const l of rawLines) {
+          if (optTexts.has(l) || optLetters.has(l.toUpperCase())) continue;
+          if (bestCluster.some((o) => `${o.letter} ${o.text}` === l || `(${o.letter}) ${o.text}` === l || `${o.letter}${o.text}` === l)) continue;
+          found.push(l);
+        }
       }
+      return found;
+    };
+
+    let qScope = lca;
+    let stemLines = collectStemLinesFromScope(qScope);
+    for (let step = 0; step < 4 && qScope && qScope.parentElement && qScope.parentElement.tagName !== "HTML"; step++) {
+      if (stemLines.join(" ").trim().length >= 6) break;
+      if (qScope.parentElement.tagName === "BODY" && stemLines.join(" ").trim().length >= 6) break;
+      qScope = qScope.parentElement;
+      stemLines = collectStemLinesFromScope(qScope);
     }
 
     const questionStem = stemLines.join(" ").replace(/\s+/g, " ").trim();
@@ -2001,7 +2010,7 @@
         <div class="gp-qai-brand">
           <div class="gp-qai-logo"></div>
           <span>GP</span>
-          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.57</span>
+          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.58</span>
         </div>
 
         <div class="gp-qai-drag-handle" id="gp-drag-dots-handle" title="Drag to move in all directions">
@@ -2646,15 +2655,18 @@
           Boolean(data["disabled_page_" + location.pathname]);
         const existingBtn = document.getElementById("gp-above-opt-btn");
 
-        if (isDisabledPage || document.querySelector(".gp-form-btn")) {
-          if (existingBtn) existingBtn.style.display = "none";
+        const hasVisibleFormBtn = Array.from(document.querySelectorAll(".gp-form-btn")).some(
+          (b) => b.offsetWidth > 0 && b.offsetHeight > 0
+        );
+        if (isDisabledPage || hasVisibleFormBtn) {
+          if (existingBtn) existingBtn.style.setProperty("display", "none", "important");
           return;
         }
 
         const detected = extractVisiblePageQuestion();
         aboveOptDetected = detected;
         if (!detected || !detected.firstOptionRect) {
-          if (existingBtn) existingBtn.style.display = "none";
+          if (existingBtn) existingBtn.style.setProperty("display", "none", "important");
           return;
         }
 
@@ -2675,7 +2687,7 @@
         );
         btn.style.top = `${topPx}px`;
         btn.style.left = `${leftPx}px`;
-        btn.style.display = "inline-flex";
+        btn.style.setProperty("display", "inline-flex", "important");
       }
     );
   }
@@ -2791,7 +2803,7 @@
           syncKaterVisibility(true);
         }
         if (typeof sendResponse === "function") {
-          sendResponse({ ok: true, version: "2.8.57" });
+          sendResponse({ ok: true, version: "2.8.58" });
         }
         return false;
       };
