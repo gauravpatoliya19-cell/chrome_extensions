@@ -1459,10 +1459,11 @@
     if (isInput) {
       const assocLabel =
         el.closest("label") ||
-        (el.id && el.ownerDocument ? el.ownerDocument.querySelector(`label[for="${CSS.escape(el.id)}"]`) : null);
+        (el.id && el.ownerDocument ? el.ownerDocument.querySelector(`label[for="${typeof CSS !== "undefined" && CSS.escape ? CSS.escape(el.id) : el.id}"]`) : null);
+      const tableRowFallback = el.parentElement?.tagName === "TD" ? el.closest("tr") : el.parentElement;
       rawText = assocLabel
         ? (assocLabel.innerText || assocLabel.textContent || "")
-        : (el.parentElement?.innerText || el.value || "");
+        : (tableRowFallback?.innerText || el.parentElement?.innerText || el.value || "");
     } else {
       rawText = el.innerText || el.textContent || "";
     }
@@ -1665,7 +1666,7 @@
       return false;
     };
 
-    const optSelector = "input[type='radio'], input[type='checkbox'], label, [role='radio'], [role='checkbox'], [role='option'], button, li, a, p, [tabindex], [class*='option' i], [class*='choice' i], [class*='ans' i], div";
+    const optSelector = "input[type='radio'], input[type='checkbox'], label, [role='radio'], [role='checkbox'], [role='option'], button, li, tr, a, p, [tabindex], [class*='option' i], [class*='choice' i], [class*='ans' i], div";
     const rawItems = [];
 
     const collectCandidatesFromRoot = (rootEl, docRef, offsetX, offsetY) => {
@@ -1699,7 +1700,8 @@
         let text = "";
         if (isInput) {
           const assocLabel = el.closest("label") || (el.id && docRef.querySelector ? docRef.querySelector(`label[for="${typeof CSS !== "undefined" && CSS.escape ? CSS.escape(el.id) : el.id}"]`) : null);
-          clickEl = assocLabel || el.parentElement || el;
+          const tableRow = el.parentElement?.tagName === "TD" ? el.closest("tr") : null;
+          clickEl = assocLabel || tableRow || el.parentElement || el;
           text = (clickEl.innerText || clickEl.textContent || el.value || "").replace(/\s+/g, " ").trim();
         } else {
           text = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
@@ -2077,7 +2079,7 @@
         <div class="gp-qai-brand">
           <div class="gp-qai-logo"></div>
           <span>GP</span>
-          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.62</span>
+          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.63</span>
         </div>
 
         <div class="gp-qai-drag-handle" id="gp-drag-dots-handle" title="Drag to move in all directions">
@@ -2862,7 +2864,7 @@
           syncKaterVisibility(true);
         }
         if (typeof sendResponse === "function") {
-          sendResponse({ ok: true, version: "2.8.62" });
+          sendResponse({ ok: true, version: "2.8.63" });
         }
         return false;
       };
