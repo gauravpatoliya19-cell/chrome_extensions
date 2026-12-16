@@ -1,7 +1,7 @@
 // Background Service Worker - GP AI Exam Solver (v2.8.49)
 // Default Vercel AI Backend + Multi-Provider Auto-API Fallback
 
-const GP_SCRIPT_VERSION = "2.8.69";
+const GP_SCRIPT_VERSION = "2.8.70";
 const DEFAULT_GP_BACKEND_URL = "https://chromeextensions-seven.vercel.app/api/solve";
 
 function isInjectableUrl(url) {
@@ -24,13 +24,13 @@ async function getActiveNormalTab() {
 async function injectContentIntoTab(tabId) {
   try {
     await chrome.scripting.insertCSS({
-      target: { tabId },
+      target: { tabId, allFrames: true },
       files: ["content.css"]
     });
   } catch (e) {}
   try {
     await chrome.scripting.executeScript({
-      target: { tabId },
+      target: { tabId, allFrames: true },
       files: ["content.js"]
     });
     return true;

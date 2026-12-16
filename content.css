@@ -407,14 +407,15 @@
 
 /* Screen Cut / Crop Overlay */
 #gp-crop-overlay {
-  position: fixed;
-  inset: 0;
-  width: 100vw;
-  height: 100vh;
-  z-index: 2147483646;
-  background: rgba(0, 0, 0, 0.35);
-  cursor: crosshair;
-  user-select: none;
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  z-index: 2147483646 !important;
+  background: rgba(0, 0, 0, 0.35) !important;
+  cursor: crosshair !important;
+  pointer-events: auto !important;
+  user-select: none !important;
 }
 
 #gp-crop-box {
