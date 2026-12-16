@@ -1666,7 +1666,13 @@
       return false;
     };
 
-    const optSelector = "input[type='radio'], input[type='checkbox'], label, [role='radio'], [role='checkbox'], [role='option'], button, li, tr, a, p, [tabindex], [class*='option' i], [class*='choice' i], [class*='ans' i], div";
+    const optSelector = "input[type='radio'], input[type='checkbox'], label, [role='radio'], [role='checkbox'], [role='option'], button, li, tr, a, p, [class*='option' i], [class*='choice' i], [class*='ans' i], div";
+    const nonMcqRoles = new Set([
+      "tab", "tablist", "menuitem", "menuitemcheckbox", "menuitemradio",
+      "row", "gridcell", "columnheader", "rowheader", "treeitem", "listitem",
+      "combobox", "searchbox", "textbox", "navigation", "banner",
+      "toolbar", "dialog", "alert", "status"
+    ]);
     const rawItems = [];
 
     const collectCandidatesFromRoot = (rootEl, docRef, offsetX, offsetY) => {
@@ -1674,6 +1680,14 @@
       const nodes = rootEl.querySelectorAll(optSelector);
       for (const el of nodes) {
         if (!el || el.closest(GP_UI_ROOT_SELECTOR)) continue;
+        const role = ((el.getAttribute && el.getAttribute("role")) || "").toLowerCase();
+        if (nonMcqRoles.has(role)) continue;
+        if (
+          el.isContentEditable ||
+          el.closest("[contenteditable='true'], [role='tablist'], [role='menu'], [role='menubar'], [role='toolbar'], [role='grid'], [role='tree'], nav, header, footer, aside, [role='navigation'], [role='banner'], [role='complementary'], [role='dialog'], [class*='sidebar' i], [class*='palette' i], [class*='legend' i], [class*='menu' i], [class*='chat' i], [class*='conversation' i], [class*='inbox' i], [id*='pane-side' i]")
+        ) {
+          continue;
+        }
         let style;
         try {
           style = window.getComputedStyle(el);
@@ -1711,33 +1725,31 @@
         const multiHits = text.match(/(?:^|\s)\(?[A-E]\)?\s+[^\s]/g) || [];
         if (multiHits.length >= 2 && adj.height > 85) continue;
 
-        const role = (el.getAttribute && el.getAttribute("role")) || "";
         const cls = typeof el.className === "string" ? el.className : "";
         const idStr = typeof el.id === "string" ? el.id : "";
         const badgeParsed = extractOptionBadgeAndText(el, text);
         const hasBadge = Boolean(badgeParsed.letter);
-        const isSemantic =
-          isInput ||
-          el.tagName === "LABEL" ||
-          el.tagName === "BUTTON" ||
-          role === "radio" ||
-          role === "checkbox" ||
-          role === "option" ||
-          /option|choice|answer|opt/i.test(cls) ||
-          el.hasAttribute("tabindex");
+        const hasBoundInput =
+          el.tagName === "LABEL" &&
+          Boolean(
+            el.querySelector("input[type='radio'], input[type='checkbox']") ||
+              (el.htmlFor && docRef.getElementById?.(el.htmlFor)?.matches?.("input[type='radio'], input[type='checkbox']"))
+          );
+        const hasOptionClass = /\b(?:mcq[-_ ]?)?(?:option|choice|answer)[-_ ]?(?:item|row|box|card|btn|text|label|[a-e1-5])?\b/i.test(`${cls} ${idStr}`);
+        if (el.tagName === "A" && !hasBadge && !hasOptionClass) continue;
 
-        if (!hasBadge && !isInput && role !== "radio") {
-          if (/(?:question|stem|prompt|header|title|heading|mark|score|timer|nav|palette|sidebar|submit|review|btn-next|btn-prev)/i.test(`${cls} ${idStr}`) && !/option|choice|ans|opt/i.test(cls)) {
+        const isTrueChoice = isInput || role === "radio" || role === "checkbox" || role === "option" || hasBoundInput;
+        const isSemantic = isTrueChoice || hasOptionClass;
+
+        if (!hasBadge && !isTrueChoice) {
+          if (/(?:question|stem|prompt|header|title|heading|mark|score|timer|nav|palette|sidebar|submit|review|btn-next|btn-prev)/i.test(`${cls} ${idStr}`) && !hasOptionClass) {
             continue;
           }
         }
-        const inNavOrSidebar = Boolean(
-          el.closest("nav, header, footer, aside, [class*='sidebar' i], [class*='palette' i], [class*='legend' i], [class*='menu' i]")
-        );
         const isPointerCard =
-          !inNavOrSidebar && style.cursor === "pointer" && adj.width >= 140 && adj.height >= 26 && adj.height <= 145;
+          !isTrueChoice && style.cursor === "pointer" && adj.width >= 170 && adj.height >= 26 && adj.height <= 135;
         const isUniformCandidate =
-          !inNavOrSidebar && !hasBadge && !isSemantic && !isPointerCard && adj.width >= 160 && adj.height >= 28 && adj.height <= 135 && text.length <= 160;
+          !hasBadge && !isSemantic && !isPointerCard && adj.width >= 180 && adj.height >= 28 && adj.height <= 130 && text.length <= 150;
 
         if (!hasBadge && !isSemantic && !isPointerCard && !isUniformCandidate) continue;
         if (hasBadge && !isSemantic && !isPointerCard) {
@@ -1755,10 +1767,11 @@
           rect: adj,
           letter,
           text: optText,
+          isTrueChoice,
           isSemantic,
           isPointerCard,
           isUniformCandidate,
-          priority: (hasBadge ? 4 : 0) + (isSemantic ? 3 : (isPointerCard ? 2 : 1))
+          priority: (hasBadge ? 4 : 0) + (isTrueChoice ? 4 : isSemantic ? 3 : isPointerCard ? 2 : 1)
         });
       }
       try {
@@ -1794,6 +1807,7 @@
     uniqueOpts.sort((a, b) => (Math.abs(a.rect.top - b.rect.top) > 14 ? a.rect.top - b.rect.top : a.rect.left - b.rect.left));
     let bestCluster = [];
     let bestClusterScore = 0;
+    let bestMeta = { hasTrueChoices: false, hasSeqLetters: false };
     for (let i = 0; i < uniqueOpts.length; i++) {
       const cluster = [uniqueOpts[i]];
       for (let j = i + 1; j < uniqueOpts.length && cluster.length < 5; j++) {
@@ -1807,12 +1821,52 @@
       }
       if (cluster.length >= 2) {
         const lettered = cluster.filter((c) => Boolean(c.letter));
-        const hasSeqLetters =
+        const hasAlphaSeq =
           lettered.length >= 2 &&
-          ((lettered.some((c) => c.letter === "A") && lettered.some((c) => c.letter === "B")) ||
-            (lettered.some((c) => c.letter === "1") && lettered.some((c) => c.letter === "2")));
+          lettered.some((c) => c.letter === "A") &&
+          lettered.some((c) => c.letter === "B") &&
+          (lettered.length >= 3 || cluster.length === 2);
+        const hasNumSeq =
+          lettered.length >= 3 &&
+          lettered.some((c) => c.letter === "1") &&
+          lettered.some((c) => c.letter === "2") &&
+          lettered.some((c) => c.letter === "3");
+        const hasSeqLetters = hasAlphaSeq || hasNumSeq;
         const effectiveCluster = hasSeqLetters ? lettered : cluster;
+        const hasTrueChoices = effectiveCluster.every((c) => c.isTrueChoice);
         const allSemantic = effectiveCluster.every((c) => c.isSemantic);
+
+        // Reject chat lists, feeds, search results, or nav menus that have >5 uniform siblings in the same parent
+        const firstParent = effectiveCluster[0]?.el?.parentElement;
+        let tooManySimilarSiblings = false;
+        if (!hasTrueChoices && firstParent && firstParent.children && firstParent.children.length > 5) {
+          let simCount = 0;
+          const refW = effectiveCluster[0].rect.width;
+          const refH = effectiveCluster[0].rect.height;
+          for (const sib of firstParent.children) {
+            if (sib.nodeType !== 1 || sib.closest?.(GP_UI_ROOT_SELECTOR)) continue;
+            const sr = sib.getBoundingClientRect?.();
+            if (sr && sr.width >= 60 && sr.height >= 18 && Math.abs(sr.width - refW) <= 45 && Math.abs(sr.height - refH) <= 45) {
+              simCount++;
+              if (simCount > 5) {
+                tooManySimilarSiblings = true;
+                break;
+              }
+            }
+          }
+        }
+        if (tooManySimilarSiblings) continue;
+
+        // Reject single-row horizontal chip/tab bars & chat-preview feeds when there are no radios or A/B/C/D badges
+        if (!hasTrueChoices && !hasSeqLetters) {
+          const tops = effectiveCluster.map((c) => c.rect.top);
+          if (Math.max(...tops) - Math.min(...tops) <= 14) continue;
+          const feedHits = effectiveCluster.filter((c) =>
+            /\b(?:\d{1,2}:\d{2}\s*(?:am|pm)|yesterday|today|\d{1,2}\/\d{1,2}\/\d{2,4})\b/i.test(c.text)
+          ).length;
+          if (feedHits >= 2) continue;
+        }
+
         const uniformPointerCards =
           effectiveCluster.length >= 3 &&
           effectiveCluster.every((c) => c.isPointerCard) &&
@@ -1823,10 +1877,11 @@
           effectiveCluster.every((c) => c.el.parentElement && c.el.parentElement === effectiveCluster[0].el.parentElement) &&
           effectiveCluster.every((c) => Math.abs(c.rect.width - effectiveCluster[0].rect.width) <= 25 && Math.abs(c.rect.height - effectiveCluster[0].rect.height) <= 30 && Math.abs(c.rect.left - effectiveCluster[0].rect.left) <= 25);
         if ((hasSeqLetters || allSemantic || uniformPointerCards || uniformSiblingBoxes) && effectiveCluster.length >= 2) {
-          const cScore = (hasSeqLetters ? 100 : allSemantic ? 60 : uniformPointerCards ? 40 : 20) + effectiveCluster.length;
+          const cScore = (hasSeqLetters ? 100 : hasTrueChoices ? 80 : allSemantic ? 60 : uniformPointerCards ? 40 : 20) + effectiveCluster.length;
           if (cScore > bestClusterScore) {
             bestClusterScore = cScore;
             bestCluster = effectiveCluster;
+            bestMeta = { hasTrueChoices, hasSeqLetters };
           }
         }
       }
@@ -1940,6 +1995,19 @@
     const questionStem = stemLines.join(" ").replace(/\s+/g, " ").trim();
     if (!questionStem || questionStem.length < 6) return null;
 
+    if (!bestMeta.hasTrueChoices && !bestMeta.hasSeqLetters) {
+      if (bestCluster.length < 3 || questionStem.length < 16) return null;
+      const inMcqScope = Boolean(
+        qScope?.closest?.("[class*='question' i], [class*='quiz' i], [class*='mcq' i], [class*='exam' i], [class*='assessment' i], [id*='question' i]")
+      );
+      const looksLikeMcqStem =
+        /[?？]|_{2,}|\.{3,}|:\s*$|^(?:q\.?\s*\d+|question\b|\d+\s*[\.\)])/i.test(questionStem) ||
+        /\b(?:which|what|who|whom|whose|when|where|why|how|find|calculate|determine|choose|select|identify|evaluate|solve|simplify|correct|following|true|false)\b/i.test(questionStem);
+      if (!inMcqScope && !looksLikeMcqStem) return null;
+    } else if (bestCluster.length === 2 && !bestMeta.hasSeqLetters && questionStem.length < 16 && !/[?？:]/.test(questionStem)) {
+      return null;
+    }
+
     // Detect if there is a large diagram/image inside question stem
     let hasDiagram = false;
     try {
@@ -2034,21 +2102,21 @@
             aboveOptSolvedKey = aboveOptDetected?.fullText || lastSolvedQuestion || "";
             aboveBtn.classList.remove("is-solving");
             aboveBtn.classList.add("is-selected");
-            aboveBtn.textContent = `✓ Selected ${labelTxt}`;
+            aboveBtn.textContent = `Selected ${labelTxt}`;
           }
         } else if (aboveBtn) {
           aboveBtn.classList.remove("is-solving");
-          aboveBtn.textContent = "⚡ GP Auto";
+          aboveBtn.textContent = "Auto";
         }
       } else if (aboveBtn) {
         aboveBtn.classList.remove("is-solving");
-        aboveBtn.textContent = "⚡ GP Auto";
+        aboveBtn.textContent = "Auto";
       }
     } else {
       if (actionBar) actionBar.style.display = "none";
       if (aboveBtn) {
         aboveBtn.classList.remove("is-solving");
-        aboveBtn.textContent = "⚡ GP Auto";
+        aboveBtn.textContent = "Auto";
       }
     }
 
@@ -2079,7 +2147,7 @@
         <div class="gp-qai-brand">
           <div class="gp-qai-logo"></div>
           <span>GP</span>
-          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.63</span>
+          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.64</span>
         </div>
 
         <div class="gp-qai-drag-handle" id="gp-drag-dots-handle" title="Drag to move in all directions">
@@ -2693,7 +2761,7 @@
     btn = document.createElement("button");
     btn.id = "gp-above-opt-btn";
     btn.type = "button";
-    btn.textContent = "⚡ GP Auto";
+    btn.textContent = "Auto";
     btn.title = "Click to solve question & auto-select option";
     btn.addEventListener("click", (e) => {
       e.preventDefault();
@@ -2704,11 +2772,11 @@
       }
       btn.classList.remove("is-selected");
       btn.classList.add("is-solving");
-      btn.textContent = "⏳ Solving...";
+      btn.textContent = "Solving...";
       const ok = directSolveVisibleQuestion(false, true);
       if (!ok) {
         btn.classList.remove("is-solving");
-        btn.textContent = "⚡ GP Auto";
+        btn.textContent = "Auto";
       }
     });
     document.body.appendChild(btn);
@@ -2737,20 +2805,20 @@
     if (!btn.classList.contains("is-solving")) {
       if (detected.fullText !== aboveOptSolvedKey) {
         btn.classList.remove("is-selected");
-        btn.textContent = "⚡ GP Auto";
+        btn.textContent = "Auto";
       }
     }
 
+    btn.style.setProperty("display", "inline-flex", "important");
     const optRect = detected.firstOptionRect;
-    const btnW = 112;
-    const topPx = Math.max(8, Math.round(optRect.top - 32));
+    const btnW = Math.max(54, Math.round(btn.offsetWidth || 58));
+    const topPx = Math.max(8, Math.round(optRect.top - 30));
     const leftPx = Math.min(
       Math.max(8, (window.innerWidth || 1280) - btnW - 12),
       Math.max(8, Math.round(optRect.right - btnW))
     );
     btn.style.top = `${topPx}px`;
     btn.style.left = `${leftPx}px`;
-    btn.style.setProperty("display", "inline-flex", "important");
   }
 
   function scheduleAboveOptionSync() {
@@ -2864,7 +2932,7 @@
           syncKaterVisibility(true);
         }
         if (typeof sendResponse === "function") {
-          sendResponse({ ok: true, version: "2.8.63" });
+          sendResponse({ ok: true, version: "2.8.64" });
         }
         return false;
       };

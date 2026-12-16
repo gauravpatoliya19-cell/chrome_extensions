@@ -1093,44 +1093,53 @@
   box-shadow: 0 4px 10px rgba(37, 99, 235, 0.35) !important;
 }
 
-/* Floating GP Auto-Solve Button Above Option A */
+/* Floating Auto-Solve Button Above Option A */
 #gp-above-opt-btn {
   position: fixed !important;
   z-index: 2147483644 !important;
   display: none;
   visibility: visible !important;
-  opacity: 1 !important;
+  opacity: 0.5 !important;
   pointer-events: auto !important;
   align-items: center !important;
-  gap: 5px !important;
-  background: linear-gradient(135deg, #2563eb, #1d4ed8) !important;
-  color: #ffffff !important;
-  border: none !important;
-  border-radius: 16px !important;
-  padding: 5px 12px !important;
+  justify-content: center !important;
+  gap: 4px !important;
+  background: rgba(15, 23, 42, 0.26) !important;
+  backdrop-filter: blur(10px) saturate(140%) !important;
+  -webkit-backdrop-filter: blur(10px) saturate(140%) !important;
+  color: rgba(255, 255, 255, 0.94) !important;
+  border: 1px solid rgba(255, 255, 255, 0.24) !important;
+  border-radius: 14px !important;
+  padding: 4px 10px !important;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
-  font-size: 12px !important;
+  font-size: 11.5px !important;
   font-weight: 600 !important;
   line-height: 1.2 !important;
+  letter-spacing: 0.2px !important;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.22) !important;
   cursor: pointer !important;
-  box-shadow: 0 3px 10px rgba(37, 99, 235, 0.32) !important;
-  transition: transform 0.15s ease, box-shadow 0.15s ease, background 0.15s ease !important;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12) !important;
+  transition: opacity 0.16s ease, transform 0.15s ease, box-shadow 0.15s ease, background 0.15s ease !important;
   user-select: none !important;
 }
 
 #gp-above-opt-btn:hover {
-  transform: scale(1.04) !important;
-  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.45) !important;
+  opacity: 0.92 !important;
+  background: rgba(37, 99, 235, 0.56) !important;
+  transform: scale(1.03) !important;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.28) !important;
 }
 
 #gp-above-opt-btn.is-solving {
-  background: #475569 !important;
+  opacity: 0.72 !important;
+  background: rgba(71, 85, 105, 0.48) !important;
   cursor: wait !important;
 }
 
 #gp-above-opt-btn.is-selected {
-  background: #10b981 !important;
-  box-shadow: 0 3px 10px rgba(16, 185, 129, 0.38) !important;
+  opacity: 0.78 !important;
+  background: rgba(16, 185, 129, 0.48) !important;
+  box-shadow: 0 3px 10px rgba(16, 185, 129, 0.24) !important;
 }
 
 /* LaTeX Equation Formatting */
