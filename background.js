@@ -1,7 +1,7 @@
 // Background Service Worker - GP AI Exam Solver (v2.8.49)
 // Default Vercel AI Backend + Multi-Provider Auto-API Fallback
 
-const GP_SCRIPT_VERSION = "2.8.64";
+const GP_SCRIPT_VERSION = "2.8.65";
 const DEFAULT_GP_BACKEND_URL = "https://chromeextensions-seven.vercel.app/api/solve";
 
 function isInjectableUrl(url) {
