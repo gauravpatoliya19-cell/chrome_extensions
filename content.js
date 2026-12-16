@@ -258,7 +258,7 @@
     katerBtn.id = "gp-kater-btn";
     katerBtn.title = "Cut Question (Q)";
     katerBtn.innerHTML = `
-      <span class="gp-tooltip">⚡ Direct / Cut [Q]</span>
+      <span class="gp-tooltip">✂️ Cut Question [Q]</span>
       <div id="gp-kater-close-badge" title="Disable Sidebar Icon">✕</div>
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#1e293b" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
         <circle cx="6" cy="18" r="3.2"></circle>
@@ -312,15 +312,16 @@
       const rect = katerBtn.getBoundingClientRect();
       const isLeft = katerBtn.classList.contains("gp-dock-left");
       const isRight = !isLeft && !katerBtn.classList.contains("gp-moved");
+      const rightEdge = document.documentElement?.clientWidth || window.innerWidth;
 
       let isNear = false;
       if (isRight) {
-        isNear = e.clientX >= window.innerWidth - 20 && Math.abs(e.clientY - (rect.top + rect.height / 2)) < 26;
+        isNear = e.clientX >= Math.min(rect.left - 8, rightEdge - 28) && Math.abs(e.clientY - (rect.top + rect.height / 2)) < 32;
       } else if (isLeft) {
-        isNear = e.clientX <= 20 && Math.abs(e.clientY - (rect.top + rect.height / 2)) < 26;
+        isNear = e.clientX <= Math.max(rect.right + 8, 28) && Math.abs(e.clientY - (rect.top + rect.height / 2)) < 32;
       } else {
         const dist = Math.hypot(e.clientX - (rect.left + 13), e.clientY - (rect.top + 13));
-        isNear = dist < 24;
+        isNear = dist < 28;
       }
 
       if (isNear) {
@@ -376,7 +377,7 @@
         const dx = moveEvent.clientX - startX;
         const dy = moveEvent.clientY - startY;
 
-        if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
+        if (Math.abs(dx) > 6 || Math.abs(dy) > 6) {
           dragThresholdPassed = true;
           const btnW = katerBtn.offsetWidth || 26;
           const btnH = katerBtn.offsetHeight || 26;
@@ -425,6 +426,9 @@
               localStorage.setItem("gp_kater_pos", JSON.stringify({ left: Math.round(rect.left), top: Math.round(rect.top) }));
             }
           } catch (err) {}
+          setTimeout(() => {
+            dragThresholdPassed = false;
+          }, 120);
         }
       };
 
@@ -439,11 +443,7 @@
         dragThresholdPassed = false;
         return;
       }
-      if (directNoCropEnabled) {
-        directSolveVisibleQuestion(true);
-      } else {
-        startScreenCropTool();
-      }
+      startScreenCropTool();
     });
   }
 
@@ -498,7 +498,7 @@
         moveEvent.preventDefault();
         const dx = moveEvent.clientX - startX;
         const dy = moveEvent.clientY - startY;
-        if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
+        if (Math.abs(dx) > 6 || Math.abs(dy) > 6) {
           dragThresholdPassed = true;
           const dockW = restoreDock.offsetWidth || 50;
           const dockH = restoreDock.offsetHeight || 80;
@@ -794,6 +794,8 @@
   function startScreenCropTool() {
     if (isCropping) return;
     isCropping = true;
+    document.getElementById("gp-crop-overlay")?.remove();
+    if (activeModal) activeModal.style.display = "none";
     document.getElementById("gp-kater-btn")?.classList.remove("gp-kater-expanded");
     safeSendMessage({ action: "WARMUP_BACKEND" });
 
@@ -2147,7 +2149,7 @@
         <div class="gp-qai-brand">
           <div class="gp-qai-logo"></div>
           <span>GP</span>
-          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.67</span>
+          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.68</span>
         </div>
 
         <div class="gp-qai-drag-handle" id="gp-drag-dots-handle" title="Drag to move in all directions">
@@ -2948,11 +2950,7 @@
           startScreenCropTool();
         }
         if (message.action === "TRIGGER_GP_CROP") {
-          if (directNoCropEnabled) {
-            directSolveVisibleQuestion(true);
-          } else {
-            startScreenCropTool();
-          }
+          startScreenCropTool();
         }
         if (message.action === "TRIGGER_GP_CHAT") {
           openGpChatModal();
@@ -2967,7 +2965,7 @@
           syncKaterVisibility(true);
         }
         if (typeof sendResponse === "function") {
-          sendResponse({ ok: true, version: "2.8.67" });
+          sendResponse({ ok: true, version: "2.8.68" });
         }
         return false;
       };
