@@ -1480,11 +1480,20 @@
         const sc = scoreOptionCandidate(el, target);
         if (sc > 0) candidates.push({ el, score: sc });
       }
+      try {
+        const allNodes = rootEl.querySelectorAll("*");
+        for (const node of allNodes) {
+          if (node.shadowRoot) scanContainer(node.shadowRoot);
+        }
+      } catch (e) {}
     };
 
+    let usedStrictScope = false;
     if (lastFormContainer && document.contains(lastFormContainer)) {
+      usedStrictScope = true;
       scanContainer(lastFormContainer);
     } else if (lastCropRect) {
+      usedStrictScope = true;
       const dx = (lastCropRect.scrollX || 0) - window.scrollX;
       const dy = (lastCropRect.scrollY || 0) - window.scrollY;
       const curCrop = {
@@ -1504,13 +1513,14 @@
       }
     } else if (lastSelectionContainer && document.contains(lastSelectionContainer)) {
       scanContainer(lastSelectionContainer);
-    } else if (isManualClick || lastAllowAutoSelect) {
+    }
+
+    if (candidates.length === 0 && (isManualClick || lastAllowAutoSelect)) {
+      usedStrictScope = false;
       const docs = collectOptionSearchDocs();
       for (const { doc } of docs) {
         scanContainer(doc);
       }
-    } else {
-      return { clicked: false };
     }
 
     if (candidates.length === 0) return { clicked: false };
@@ -1518,7 +1528,7 @@
     // Sort highest score first; if tie/close, prefer innermost element containing no better candidate
     candidates.sort((a, b) => b.score - a.score);
     const best = candidates[0];
-    if (!isManualClick && !lastCropRect && !lastFormContainer && best.score < 130) {
+    if (!isManualClick && !usedStrictScope && best.score < 120) {
       return { clicked: false };
     }
 
@@ -1585,7 +1595,7 @@
         <div class="gp-qai-brand">
           <div class="gp-qai-logo"></div>
           <span>GP</span>
-          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.52</span>
+          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.53</span>
         </div>
 
         <div class="gp-qai-drag-handle" id="gp-drag-dots-handle" title="Drag to move in all directions">
@@ -2264,7 +2274,7 @@
           syncKaterVisibility(true);
         }
         if (typeof sendResponse === "function") {
-          sendResponse({ ok: true, version: "2.8.52" });
+          sendResponse({ ok: true, version: "2.8.53" });
         }
         return false;
       };
