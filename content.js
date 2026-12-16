@@ -792,7 +792,7 @@
 
   // 6. Bulletproof Screen Cut / Crop Tool
   function startScreenCropTool() {
-    if (isCropping) return;
+    if (isCropping && document.getElementById("gp-crop-overlay")) return;
     isCropping = true;
     document.getElementById("gp-crop-overlay")?.remove();
     if (activeModal) activeModal.style.display = "none";
@@ -2149,7 +2149,7 @@
         <div class="gp-qai-brand">
           <div class="gp-qai-logo"></div>
           <span>GP</span>
-          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.68</span>
+          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.69</span>
         </div>
 
         <div class="gp-qai-drag-handle" id="gp-drag-dots-handle" title="Drag to move in all directions">
@@ -2352,14 +2352,12 @@
       }
     }, { signal: gpSignal });
 
-    // Next Question button: Direct solve without cropping if enabled, else open crop tool
-    activeModal.querySelector("#gp-next-question-btn").addEventListener("click", () => {
-      if (directNoCropEnabled) {
-        directSolveVisibleQuestion(true);
-      } else {
-        activeModal.style.display = "none";
-        setTimeout(startScreenCropTool, 120);
-      }
+    // Next Question (Scissors) button: Hide modal and always open screen cut/crop tool
+    activeModal.querySelector("#gp-next-question-btn").addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      activeModal.style.display = "none";
+      setTimeout(startScreenCropTool, 60);
     });
 
     // Explain it button: In-depth step-by-step reasoning
@@ -2965,7 +2963,7 @@
           syncKaterVisibility(true);
         }
         if (typeof sendResponse === "function") {
-          sendResponse({ ok: true, version: "2.8.68" });
+          sendResponse({ ok: true, version: "2.8.69" });
         }
         return false;
       };
