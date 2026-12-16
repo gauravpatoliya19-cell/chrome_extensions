@@ -1359,6 +1359,31 @@
     return centerIn || ratio >= 0.3;
   }
 
+  function extractOptionBadgeAndText(el, cleanText) {
+    if (!cleanText) return { letter: "", text: "" };
+    const m = cleanText.match(/^\(?\s*([A-Ea-e1-5])\s*\)?(?:\.|\)|:|\s)\s*(.+)$/);
+    if (m) {
+      return { letter: m[1].toUpperCase(), text: m[2].trim() };
+    }
+    try {
+      const ch = el?.children;
+      if (ch && ch.length >= 2) {
+        const c0 = (ch[0].innerText || ch[0].textContent || "").replace(/\s+/g, " ").trim();
+        const bm = c0.match(/^[\(\[]?\s*([A-Ea-e1-5])\s*[\)\]\.:]?$/);
+        if (bm && c0.length <= 4) {
+          const restParts = [];
+          for (let i = 1; i < ch.length; i++) {
+            const p = (ch[i].innerText || ch[i].textContent || "").replace(/\s+/g, " ").trim();
+            if (p) restParts.push(p);
+          }
+          const rest = restParts.join(" ").trim() || cleanText.slice(c0.length).trim();
+          if (rest) return { letter: bm[1].toUpperCase(), text: rest };
+        }
+      }
+    } catch (e) {}
+    return { letter: "", text: cleanText };
+  }
+
   function scoreOptionCandidate(el, target) {
     if (!el || el.closest("[id^='gp-'], [class^='gp-']")) return 0;
     const tag = el.tagName;
@@ -1394,18 +1419,22 @@
     const multiOptionHits = cleanText.match(/(?:^|\s)\(?[A-E]\)?\s+[^\s]/g) || [];
     if (multiOptionHits.length >= 2 && r.height > 85) return 0;
 
-    const normEl = normalizeOptionMatchText(cleanText);
+    const parsedOpt = extractOptionBadgeAndText(el, cleanText);
+    const normEl = normalizeOptionMatchText(parsedOpt.text || cleanText);
     const targetLetter = (target.letter || "").toLowerCase();
     const normTargetText = normalizeOptionMatchText(target.text || "");
 
     const hasLetterBadge = targetLetter
-      ? new RegExp(`(?:^|\\s)\\(?${targetLetter}\\)?(?:\\.|\\)|:|\\s|$)`, "i").test(cleanText)
+      ? (parsedOpt.letter.toLowerCase() === targetLetter ||
+          new RegExp(`(?:^|\\s)\\(?${targetLetter}\\)?(?:\\.|\\)|:|\\s|$)`, "i").test(cleanText))
       : false;
     const startsWithLetter = targetLetter
-      ? new RegExp(`^\\(?${targetLetter}\\)?(?:\\.|\\)|:|\\s|$)`, "i").test(cleanText)
+      ? (parsedOpt.letter.toLowerCase() === targetLetter ||
+          new RegExp(`^\\(?${targetLetter}\\)?(?:\\.|\\)|:|\\s|$)`, "i").test(cleanText))
       : false;
     const startsWithOtherLetter = targetLetter
       ? (() => {
+          if (parsedOpt.letter && parsedOpt.letter.toLowerCase() !== targetLetter) return true;
           const lm = cleanText.match(/^\(?([a-e1-5])\)?(?:\.|\)|:|\s)/i);
           return lm && lm[1].toLowerCase() !== targetLetter;
         })()
@@ -1629,7 +1658,7 @@
         const role = (el.getAttribute && el.getAttribute("role")) || "";
         const cls = typeof el.className === "string" ? el.className : "";
         const idStr = typeof el.id === "string" ? el.id : "";
-        if (/(?:question|stem|prompt|header|title|heading|mark|score|timer|nav)/i.test(`${cls} ${idStr}`) && !/option|choice/i.test(cls)) {
+        if (/(?:question|stem|prompt|header|title|heading|mark|score|timer|nav|palette|sidebar|submit|review|btn-next|btn-prev)/i.test(`${cls} ${idStr}`) && !/option|choice/i.test(cls)) {
           continue;
         }
         const isSemantic =
@@ -1641,19 +1670,31 @@
           role === "option" ||
           /option|choice|answer/i.test(cls) ||
           el.hasAttribute("tabindex");
+        const isPointerCard =
+          style.cursor === "pointer" && adj.width >= 140 && adj.height >= 26 && adj.height <= 145;
 
-        const badgeMatch = text.match(/^\(?\s*([A-Ea-e1-5])\s*\)?(?:\.|\)|:|\s)\s*(.+)$/);
-        if (!badgeMatch && !isSemantic) continue;
-        if (badgeMatch && !isSemantic) {
+        const badgeParsed = extractOptionBadgeAndText(el, text);
+        const hasBadge = Boolean(badgeParsed.letter);
+        if (!hasBadge && !isSemantic && !isPointerCard) continue;
+        if (hasBadge && !isSemantic && !isPointerCard) {
           // Reject plain prose lines (e.g. "A third tap...") unless interactive/compact option
-          if (/^[a-e]$/i.test(badgeMatch[1]) && badgeMatch[2].split(/\s+/).length > 10) continue;
+          if (/^[a-e]$/i.test(badgeParsed.letter) && badgeParsed.text.split(/\s+/).length > 10) continue;
         }
 
-        const letter = badgeMatch ? badgeMatch[1].toUpperCase() : "";
-        const optText = badgeMatch ? badgeMatch[2].trim() : text;
+        const letter = badgeParsed.letter;
+        const optText = badgeParsed.text.trim();
         if (!optText || isNoiseLine(text)) continue;
 
-        rawItems.push({ el: clickEl, doc: docRef, rect: adj, letter, text: optText, isSemantic, priority: isSemantic ? 2 : 1 });
+        rawItems.push({
+          el: clickEl,
+          doc: docRef,
+          rect: adj,
+          letter,
+          text: optText,
+          isSemantic,
+          isPointerCard,
+          priority: isSemantic ? 3 : (isPointerCard ? 2 : 1)
+        });
       }
       try {
         const all = rootEl.querySelectorAll("*");
@@ -1706,7 +1747,11 @@
             (lettered.some((c) => c.letter === "1") && lettered.some((c) => c.letter === "2")));
         const effectiveCluster = hasSeqLetters ? lettered : cluster;
         const allSemantic = effectiveCluster.every((c) => c.isSemantic);
-        if ((hasSeqLetters || allSemantic) && effectiveCluster.length >= 2 && effectiveCluster.length > bestCluster.length) {
+        const uniformPointerCards =
+          effectiveCluster.length >= 3 &&
+          effectiveCluster.every((c) => c.isPointerCard) &&
+          effectiveCluster.every((c) => Math.abs(c.rect.width - effectiveCluster[0].rect.width) <= 45);
+        if ((hasSeqLetters || allSemantic || uniformPointerCards) && effectiveCluster.length >= 2 && effectiveCluster.length > bestCluster.length) {
           bestCluster = effectiveCluster;
         }
       }
@@ -1930,7 +1975,7 @@
         <div class="gp-qai-brand">
           <div class="gp-qai-logo"></div>
           <span>GP</span>
-          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.55</span>
+          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.56</span>
         </div>
 
         <div class="gp-qai-drag-handle" id="gp-drag-dots-handle" title="Drag to move in all directions">
@@ -2624,8 +2669,12 @@
     createKaterButton();
     initFormAssistant();
     syncAboveOptionButton();
-    window.addEventListener("scroll", scheduleAboveOptionSync, { passive: true, signal: gpSignal });
+    window.addEventListener("scroll", scheduleAboveOptionSync, { passive: true, capture: true, signal: gpSignal });
     window.addEventListener("resize", scheduleAboveOptionSync, { passive: true, signal: gpSignal });
+    const aboveOptWatchTimer = setInterval(() => {
+      if (typeof document !== "undefined" && !document.hidden) syncAboveOptionButton();
+    }, 1200);
+    gpSignal.addEventListener("abort", () => clearInterval(aboveOptWatchTimer));
   }
 
   if (document.readyState === "loading") {
@@ -2712,7 +2761,7 @@
           syncKaterVisibility(true);
         }
         if (typeof sendResponse === "function") {
-          sendResponse({ ok: true, version: "2.8.55" });
+          sendResponse({ ok: true, version: "2.8.56" });
         }
         return false;
       };
