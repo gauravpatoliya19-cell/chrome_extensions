@@ -110,18 +110,30 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  const triggerActiveTabAction = (subAction, onDone) => {
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      const tab = tabs?.[0];
+      chrome.runtime.sendMessage(
+        {
+          action: "TRIGGER_ACTIVE_TAB_ACTION",
+          subAction,
+          tabId: tab?.id || null,
+          tabUrl: tab?.url || ""
+        },
+        (res) => onDone(res, chrome.runtime.lastError)
+      );
+    });
+  };
+
   if (directSolvePopupBtn) {
     directSolvePopupBtn.addEventListener("click", () => {
       directSolvePopupBtn.disabled = true;
       directSolvePopupBtn.textContent = "Solving...";
-      chrome.runtime.sendMessage(
-        { action: "TRIGGER_ACTIVE_TAB_ACTION", subAction: "TRIGGER_GP_DIRECT_SOLVE" },
-        () => {
-          directSolvePopupBtn.disabled = false;
-          directSolvePopupBtn.textContent = "⚡ Direct Solve";
-          setTimeout(() => window.close(), 60);
-        }
-      );
+      triggerActiveTabAction("TRIGGER_GP_DIRECT_SOLVE", () => {
+        directSolvePopupBtn.disabled = false;
+        directSolvePopupBtn.textContent = "⚡ Direct Solve";
+        setTimeout(() => window.close(), 60);
+      });
     });
   }
 
@@ -129,23 +141,21 @@ document.addEventListener("DOMContentLoaded", () => {
     cropNowPopupBtn.addEventListener("click", () => {
       cropNowPopupBtn.disabled = true;
       cropNowPopupBtn.textContent = "Opening Crop...";
-      chrome.runtime.sendMessage(
-        { action: "TRIGGER_ACTIVE_TAB_ACTION", subAction: "TRIGGER_GP_FORCE_CROP" },
-        (res) => {
-          cropNowPopupBtn.disabled = false;
-          cropNowPopupBtn.textContent = "✂️ Cut";
-          if (chrome.runtime.lastError) {
-            answerBox.style.display = "block";
-            answerBox.textContent = "Please reload extension in chrome://extensions/ and try again.";
-            return;
-          }
-          if (res && res.success) {
-            setTimeout(() => window.close(), 60);
-          } else {
-            window.close();
-          }
+      triggerActiveTabAction("TRIGGER_GP_FORCE_CROP", (res, lastErr) => {
+        cropNowPopupBtn.disabled = false;
+        cropNowPopupBtn.textContent = "✂️ Cut [G]";
+        if (lastErr) {
+          answerBox.style.display = "block";
+          answerBox.textContent = "Please reload extension in chrome://extensions/ and refresh the page (F5).";
+          return;
         }
-      );
+        if (res && res.success) {
+          setTimeout(() => window.close(), 60);
+        } else {
+          answerBox.style.display = "block";
+          answerBox.textContent = res?.error || "Press F5 on this page first, or press G key directly on the page to cut.";
+        }
+      });
     });
   }
 

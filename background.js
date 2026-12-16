@@ -1,7 +1,7 @@
 // Background Service Worker - GP AI Exam Solver (v2.8.49)
 // Default Vercel AI Backend + Multi-Provider Auto-API Fallback
 
-const GP_SCRIPT_VERSION = "2.8.72";
+const GP_SCRIPT_VERSION = "2.8.73";
 const DEFAULT_GP_BACKEND_URL = "https://chromeextensions-seven.vercel.app/api/solve";
 
 function isInjectableUrl(url) {
@@ -332,7 +332,10 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
 
   if (request.action === "TRIGGER_ACTIVE_TAB_ACTION") {
-    getActiveNormalTab()
+    const resolveTarget = request.tabId
+      ? Promise.resolve({ id: request.tabId, url: request.tabUrl || "" })
+      : getActiveNormalTab();
+    resolveTarget
       .then((activeTab) => {
         if (!activeTab?.id) {
           sendResponse({ success: false, error: "No active browser tab found." });
