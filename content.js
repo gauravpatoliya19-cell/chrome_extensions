@@ -1852,8 +1852,13 @@
         const optTexts = new Set(bestCluster.map((o) => o.text));
         const optLetters = new Set(bestCluster.map((o) => o.letter));
         for (const l of rawLines) {
-          if (optTexts.has(l) || optLetters.has(l.toUpperCase())) continue;
-          if (bestCluster.some((o) => `${o.letter} ${o.text}` === l || `(${o.letter}) ${o.text}` === l || `${o.letter}${o.text}` === l)) continue;
+          if (
+            optTexts.has(l) ||
+            optLetters.has(l.toUpperCase()) ||
+            bestCluster.some((o) => `${o.letter} ${o.text}` === l || `(${o.letter}) ${o.text}` === l || `${o.letter}${o.text}` === l)
+          ) {
+            break;
+          }
           found.push(l);
         }
       }
@@ -1863,8 +1868,9 @@
     let qScope = lca;
     let stemLines = collectStemLinesFromScope(qScope);
     for (let step = 0; step < 4 && qScope && qScope.parentElement && qScope.parentElement.tagName !== "HTML"; step++) {
-      if (stemLines.join(" ").trim().length >= 6) break;
-      if (qScope.parentElement.tagName === "BODY" && stemLines.join(" ").trim().length >= 6) break;
+      const stemStr = stemLines.join(" ").trim();
+      if (stemStr.length >= 12 || (stemStr.length >= 6 && /[?:]$/.test(stemStr))) break;
+      if (qScope.parentElement.tagName === "BODY" && stemStr.length >= 6) break;
       qScope = qScope.parentElement;
       stemLines = collectStemLinesFromScope(qScope);
     }
@@ -1877,6 +1883,7 @@
     try {
       const media = qScope?.querySelectorAll ? qScope.querySelectorAll("img, canvas, svg") : [];
       for (const m of media) {
+        if (!m || !["IMG", "CANVAS", "SVG"].includes(m.tagName)) continue;
         if (m.closest("[id^='gp-'], [class^='gp-']")) continue;
         const mr = m.getBoundingClientRect();
         if (mr && mr.width >= 55 && mr.height >= 55 && mr.bottom <= minOptTop + 20) {
@@ -2010,7 +2017,7 @@
         <div class="gp-qai-brand">
           <div class="gp-qai-logo"></div>
           <span>GP</span>
-          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.58</span>
+          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.59</span>
         </div>
 
         <div class="gp-qai-drag-handle" id="gp-drag-dots-handle" title="Drag to move in all directions">
@@ -2803,7 +2810,7 @@
           syncKaterVisibility(true);
         }
         if (typeof sendResponse === "function") {
-          sendResponse({ ok: true, version: "2.8.58" });
+          sendResponse({ ok: true, version: "2.8.59" });
         }
         return false;
       };
