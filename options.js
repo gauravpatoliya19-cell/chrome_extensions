@@ -6,6 +6,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const backendStatusEl = document.getElementById("backendStatus");
   const modelSelect = document.getElementById("modelSelect");
   const autoSelectCheckbox = document.getElementById("autoSelectOption");
+  const directNoCropCheckbox = document.getElementById("directNoCropOption");
   const saveBtn = document.getElementById("saveBtn");
   const useAutoApiBtn = document.getElementById("useAutoApiBtn");
   const activeEngineBadge = document.getElementById("activeEngineBadge");
@@ -35,8 +36,8 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   };
 
-  chrome.storage.sync.get(["gp_api_key", "gp_model", "gp_backend_url", "gp_backend_secret", "gp_auto_select_option"], (syncData) => {
-    chrome.storage.local.get(["gp_api_key", "gp_model", "gp_gemini_key", "gp_backend_url", "gp_backend_secret", "gp_auto_select_option"], (localData) => {
+  chrome.storage.sync.get(["gp_api_key", "gp_model", "gp_backend_url", "gp_backend_secret", "gp_auto_select_option", "gp_direct_no_crop"], (syncData) => {
+    chrome.storage.local.get(["gp_api_key", "gp_model", "gp_gemini_key", "gp_backend_url", "gp_backend_secret", "gp_auto_select_option", "gp_direct_no_crop"], (localData) => {
       const merged = { ...syncData, ...localData };
       const storedKey = (merged.gp_api_key || merged.gp_gemini_key || "").trim();
       const validKey = storedKey && !/DEFAULT/i.test(storedKey) ? storedKey : "";
@@ -49,6 +50,9 @@ document.addEventListener("DOMContentLoaded", () => {
       updateBadge(validKey, storedUrl);
       if (autoSelectCheckbox) {
         autoSelectCheckbox.checked = merged.gp_auto_select_option !== false;
+      }
+      if (directNoCropCheckbox) {
+        directNoCropCheckbox.checked = merged.gp_direct_no_crop !== false;
       }
       if (merged.gp_model && [...modelSelect.options].some((o) => o.value === merged.gp_model)) {
         modelSelect.value = merged.gp_model;
@@ -65,6 +69,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const backendSecret = (backendSecretInput?.value || "").trim();
     const model = modelSelect.value || "gemini-2.5-flash";
     const autoSelectOption = autoSelectCheckbox ? Boolean(autoSelectCheckbox.checked) : true;
+    const directNoCropOption = directNoCropCheckbox ? Boolean(directNoCropCheckbox.checked) : true;
     updateBadge(key, backendUrl);
 
     const payload = {
@@ -72,7 +77,8 @@ document.addEventListener("DOMContentLoaded", () => {
       gp_model: model,
       gp_backend_url: backendUrl,
       gp_backend_secret: backendSecret,
-      gp_auto_select_option: autoSelectOption
+      gp_auto_select_option: autoSelectOption,
+      gp_direct_no_crop: directNoCropOption
     };
     chrome.storage.sync.set(payload, () => {
       chrome.storage.local.set({ ...payload, gp_gemini_key: key }, () => {

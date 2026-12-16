@@ -35,15 +35,20 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const alwaysHideToggle = document.getElementById("alwaysHideKaterToggle");
   const autoSelectToggle = document.getElementById("autoSelectOptionToggle");
+  const directNoCropToggle = document.getElementById("directNoCropToggle");
+  const directSolvePopupBtn = document.getElementById("directSolvePopupBtn");
   const cropNowPopupBtn = document.getElementById("cropNowPopupBtn");
   const restoreKaterPopupBtn = document.getElementById("restoreKaterPopupBtn");
 
-  chrome.storage.local.get(["kater_always_hide", "gp_auto_select_option"], (data) => {
+  chrome.storage.local.get(["kater_always_hide", "gp_auto_select_option", "gp_direct_no_crop"], (data) => {
     if (alwaysHideToggle) {
       alwaysHideToggle.checked = Boolean(data.kater_always_hide);
     }
     if (autoSelectToggle) {
       autoSelectToggle.checked = data.gp_auto_select_option !== false;
+    }
+    if (directNoCropToggle) {
+      directNoCropToggle.checked = data.gp_direct_no_crop !== false;
     }
   });
 
@@ -81,6 +86,14 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  if (directNoCropToggle) {
+    directNoCropToggle.addEventListener("change", () => {
+      const enabled = directNoCropToggle.checked;
+      chrome.storage.sync.set({ gp_direct_no_crop: enabled });
+      chrome.storage.local.set({ gp_direct_no_crop: enabled });
+    });
+  }
+
   if (alwaysHideToggle) {
     alwaysHideToggle.addEventListener("change", () => {
       const alwaysHide = alwaysHideToggle.checked;
@@ -97,15 +110,30 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  if (directSolvePopupBtn) {
+    directSolvePopupBtn.addEventListener("click", () => {
+      directSolvePopupBtn.disabled = true;
+      directSolvePopupBtn.textContent = "Solving...";
+      chrome.runtime.sendMessage(
+        { action: "TRIGGER_ACTIVE_TAB_ACTION", subAction: "TRIGGER_GP_DIRECT_SOLVE" },
+        () => {
+          directSolvePopupBtn.disabled = false;
+          directSolvePopupBtn.textContent = "⚡ Direct Solve";
+          setTimeout(() => window.close(), 60);
+        }
+      );
+    });
+  }
+
   if (cropNowPopupBtn) {
     cropNowPopupBtn.addEventListener("click", () => {
       cropNowPopupBtn.disabled = true;
       cropNowPopupBtn.textContent = "Opening Crop...";
       chrome.runtime.sendMessage(
-        { action: "TRIGGER_ACTIVE_TAB_ACTION", subAction: "TRIGGER_GP_CROP" },
+        { action: "TRIGGER_ACTIVE_TAB_ACTION", subAction: "TRIGGER_GP_FORCE_CROP" },
         (res) => {
           cropNowPopupBtn.disabled = false;
-          cropNowPopupBtn.textContent = "✂️ Cut Question";
+          cropNowPopupBtn.textContent = "✂️ Cut";
           if (chrome.runtime.lastError) {
             answerBox.style.display = "block";
             answerBox.textContent = "Please reload extension in chrome://extensions/ and try again.";

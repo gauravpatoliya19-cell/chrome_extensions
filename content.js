@@ -233,7 +233,7 @@
     katerBtn.id = "gp-kater-btn";
     katerBtn.title = "Cut Question (Q)";
     katerBtn.innerHTML = `
-      <span class="gp-tooltip">✂️ Cut [Q]</span>
+      <span class="gp-tooltip">⚡ Direct / Cut [Q]</span>
       <div id="gp-kater-close-badge" title="Disable Sidebar Icon">✕</div>
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#1e293b" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
         <circle cx="6" cy="18" r="3.2"></circle>
@@ -414,7 +414,11 @@
         dragThresholdPassed = false;
         return;
       }
-      startScreenCropTool();
+      if (directNoCropEnabled) {
+        directSolveVisibleQuestion(true);
+      } else {
+        startScreenCropTool();
+      }
     });
   }
 
@@ -606,6 +610,7 @@
   let lastSelectionContainer = null;
   let lastAllowAutoSelect = false;
   let autoSelectEnabled = true;
+  let directNoCropEnabled = true;
   let lastParsedOptionTarget = null;
 
   // 4. Keyboard Shortcuts: Ctrl+E (Crop), Ctrl+K (Chat), Q (Cut/Solve), Esc (Close)
@@ -646,12 +651,27 @@
       const selection = window.getSelection();
       const text = selection ? selection.toString().trim() : "";
       if (text.length > 2 && !/^(cut|solve|gp|\[q\]|✂️)+$/i.test(text)) {
+        let selScope = null;
+        try {
+          if (selection.rangeCount > 0) {
+            const anc = selection.getRangeAt(0).commonAncestorContainer;
+            const ancEl = anc?.nodeType === 1 ? anc : anc?.parentElement;
+            selScope = ancEl?.closest("[class*='question' i], [class*='quiz' i], [role='listitem'], form, main, section, article") || ancEl || null;
+          }
+        } catch (err) {}
+        lastSelectionContainer = selScope;
+        lastCropRect = null;
+        lastFormContainer = null;
         removeFloatingBtn();
-        openModalAndSolve(text, null, null);
+        openModalAndSolve(text, null, null, 0, { allowAutoSelect: Boolean(selScope) });
         return;
       }
 
-      startScreenCropTool();
+      if (directNoCropEnabled) {
+        directSolveVisibleQuestion(true);
+      } else {
+        startScreenCropTool();
+      }
     }
 
     if (e.key === "Escape") {
@@ -1538,6 +1558,294 @@
     return { clicked: ok, element: chosenEl };
   }
 
+  function extractVisiblePageQuestion() {
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 800;
+    const docs = collectOptionSearchDocs();
+    const isNoiseLine = (t) => {
+      if (!t) return true;
+      const s = t.replace(/\s+/g, " ").trim();
+      if (!s) return true;
+      if (/^(?:question|q\.?)\s*\d+\s*(?:\/\s*\d+)?$/i.test(s)) return true;
+      if (/^[+\-]?\d+(?:\.\d+)?\s*\/\s*[+\-]?\d+(?:\.\d+)?$/.test(s)) return true;
+      if (/^(clear answer|previous|next|save\s*&\s*next|mark for review|bookmark|skip|submit|report|flag)$/i.test(s)) return true;
+      if (/^(max\s*marks?|pass|duration|time\s*left|attempted|unattempted|bookmarked)\b/i.test(s)) return true;
+      if (/^(cut|snip|solve|gp|\[q\]|next question|explain it|copy)$/i.test(s)) return true;
+      return false;
+    };
+
+    const optSelector = "input[type='radio'], input[type='checkbox'], label, [role='radio'], [role='checkbox'], [role='option'], button, li, [tabindex], [class*='option' i], [class*='choice' i], [class*='ans' i], div";
+    const rawItems = [];
+
+    const collectCandidatesFromRoot = (rootEl, docRef, offsetX, offsetY) => {
+      if (!rootEl || !rootEl.querySelectorAll) return;
+      const nodes = rootEl.querySelectorAll(optSelector);
+      for (const el of nodes) {
+        if (!el || el.closest("[id^='gp-'], [class^='gp-']")) continue;
+        let style;
+        try {
+          style = window.getComputedStyle(el);
+        } catch (e) {
+          continue;
+        }
+        if (!style || style.display === "none" || style.visibility === "hidden" || style.opacity === "0") continue;
+
+        const r = el.getBoundingClientRect();
+        const isInput = el.tagName === "INPUT" && (el.type === "radio" || el.type === "checkbox");
+        if (!isInput && (r.width < 60 || r.height < 18 || r.height > 170)) continue;
+
+        const adj = {
+          left: r.left + offsetX,
+          right: r.right + offsetX,
+          top: r.top + offsetY,
+          bottom: r.bottom + offsetY,
+          width: r.width,
+          height: r.height
+        };
+        if (adj.bottom <= 10 || adj.top >= vh - 10 || adj.right <= 10 || adj.left >= vw - 10) continue;
+
+        let clickEl = el;
+        let text = "";
+        if (isInput) {
+          const assocLabel = el.closest("label") || (el.id && docRef.querySelector ? docRef.querySelector(`label[for="${typeof CSS !== "undefined" && CSS.escape ? CSS.escape(el.id) : el.id}"]`) : null);
+          clickEl = assocLabel || el.parentElement || el;
+          text = (clickEl.innerText || clickEl.textContent || el.value || "").replace(/\s+/g, " ").trim();
+        } else {
+          text = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+        }
+        if (!text || text.length > 260) continue;
+
+        const multiHits = text.match(/(?:^|\s)\(?[A-E]\)?\s+[^\s]/g) || [];
+        if (multiHits.length >= 2 && adj.height > 85) continue;
+
+        const role = (el.getAttribute && el.getAttribute("role")) || "";
+        const cls = typeof el.className === "string" ? el.className : "";
+        const idStr = typeof el.id === "string" ? el.id : "";
+        if (/(?:question|stem|prompt|header|title|heading|mark|score|timer|nav)/i.test(`${cls} ${idStr}`) && !/option|choice/i.test(cls)) {
+          continue;
+        }
+        const isSemantic =
+          isInput ||
+          el.tagName === "LABEL" ||
+          el.tagName === "BUTTON" ||
+          role === "radio" ||
+          role === "checkbox" ||
+          role === "option" ||
+          /option|choice|answer/i.test(cls) ||
+          el.hasAttribute("tabindex");
+
+        const badgeMatch = text.match(/^\(?\s*([A-Ea-e1-5])\s*\)?(?:\.|\)|:|\s)\s*(.+)$/);
+        if (!badgeMatch && !isSemantic) continue;
+        if (badgeMatch && !isSemantic) {
+          // Reject plain prose lines (e.g. "A third tap...") unless interactive/compact option
+          if (/^[a-e]$/i.test(badgeMatch[1]) && badgeMatch[2].split(/\s+/).length > 10) continue;
+        }
+
+        const letter = badgeMatch ? badgeMatch[1].toUpperCase() : "";
+        const optText = badgeMatch ? badgeMatch[2].trim() : text;
+        if (!optText || isNoiseLine(text)) continue;
+
+        rawItems.push({ el: clickEl, doc: docRef, rect: adj, letter, text: optText, isSemantic, priority: isSemantic ? 2 : 1 });
+      }
+      try {
+        const all = rootEl.querySelectorAll("*");
+        for (const n of all) {
+          if (n.shadowRoot) collectCandidatesFromRoot(n.shadowRoot, docRef, offsetX, offsetY);
+        }
+      } catch (e) {}
+    };
+
+    for (const { doc, offsetX, offsetY } of docs) {
+      collectCandidatesFromRoot(doc.body || doc, doc, offsetX, offsetY);
+    }
+
+    if (rawItems.length < 2) return null;
+
+    // Deduplicate overlapping boxes for the same option slot (prefer semantic / tighter option row)
+    rawItems.sort((a, b) => (b.priority - a.priority) || (a.rect.height - b.rect.height));
+    const uniqueOpts = [];
+    for (const item of rawItems) {
+      const overlaps = uniqueOpts.some((u) => {
+        const iw = Math.min(u.rect.right, item.rect.right) - Math.max(u.rect.left, item.rect.left);
+        const ih = Math.min(u.rect.bottom, item.rect.bottom) - Math.max(u.rect.top, item.rect.top);
+        if (iw <= 0 || ih <= 0) return false;
+        const area = iw * ih;
+        const minArea = Math.min(u.rect.width * u.rect.height, item.rect.width * item.rect.height);
+        return area / Math.max(1, minArea) > 0.45;
+      });
+      if (!overlaps) uniqueOpts.push(item);
+    }
+
+    // Order top-to-bottom, left-to-right and build best contiguous MCQ cluster (2..5 items)
+    uniqueOpts.sort((a, b) => (Math.abs(a.rect.top - b.rect.top) > 14 ? a.rect.top - b.rect.top : a.rect.left - b.rect.left));
+    let bestCluster = [];
+    for (let i = 0; i < uniqueOpts.length; i++) {
+      const cluster = [uniqueOpts[i]];
+      for (let j = i + 1; j < uniqueOpts.length && cluster.length < 5; j++) {
+        const prev = cluster[cluster.length - 1];
+        const cur = uniqueOpts[j];
+        if (cur.doc !== prev.doc) continue;
+        if (cur.rect.top - prev.rect.bottom > 110) break;
+        if (Math.abs(cur.rect.left - prev.rect.left) <= 140 || Math.abs(cur.rect.top - prev.rect.top) <= 20) {
+          cluster.push(cur);
+        }
+      }
+      if (cluster.length >= 2) {
+        const lettered = cluster.filter((c) => Boolean(c.letter));
+        const hasSeqLetters =
+          lettered.length >= 2 &&
+          ((lettered.some((c) => c.letter === "A") && lettered.some((c) => c.letter === "B")) ||
+            (lettered.some((c) => c.letter === "1") && lettered.some((c) => c.letter === "2")));
+        const effectiveCluster = hasSeqLetters ? lettered : cluster;
+        const allSemantic = effectiveCluster.every((c) => c.isSemantic);
+        if ((hasSeqLetters || allSemantic) && effectiveCluster.length >= 2 && effectiveCluster.length > bestCluster.length) {
+          bestCluster = effectiveCluster;
+        }
+      }
+    }
+
+    if (bestCluster.length < 2) return null;
+
+    // Assign A, B, C, D... if semantic radios had no visible letter badge
+    bestCluster.forEach((opt, idx) => {
+      if (!opt.letter) opt.letter = String.fromCharCode(65 + idx);
+    });
+
+    // Find lowest common ancestor wrapping options, then step up if question stem sits in a sibling above
+    const getAncestors = (node) => {
+      const list = [];
+      let cur = node;
+      while (cur) {
+        list.push(cur);
+        cur = cur.parentElement;
+      }
+      return list;
+    };
+    let lca = null;
+    if (bestCluster[0].el.parentElement) {
+      let common = getAncestors(bestCluster[0].el);
+      for (let k = 1; k < bestCluster.length; k++) {
+        const setK = new Set(getAncestors(bestCluster[k].el));
+        common = common.filter((a) => setK.has(a));
+      }
+      lca = common[0] || bestCluster[0].doc.body;
+    } else {
+      lca = bestCluster[0].doc.body;
+    }
+
+    const minOptTop = Math.min(...bestCluster.map((o) => o.rect.top));
+    let qScope = lca;
+    for (let step = 0; step < 2 && qScope && qScope.parentElement && qScope.parentElement.tagName !== "BODY" && qScope.parentElement.tagName !== "HTML"; step++) {
+      const scopeText = (qScope.innerText || "").replace(/\s+/g, " ").trim();
+      const optsOnlyLen = bestCluster.reduce((acc, o) => acc + o.text.length + 3, 0);
+      if (scopeText.length <= optsOnlyLen + 25) {
+        qScope = qScope.parentElement;
+      } else {
+        break;
+      }
+    }
+
+    // Collect clean question stem lines located above minOptTop inside qScope
+    const optElSet = new Set(bestCluster.map((o) => o.el));
+    const isInsideOpt = (el) => {
+      for (const oEl of optElSet) {
+        if (oEl === el || (oEl.contains && oEl.contains(el))) return true;
+      }
+      return false;
+    };
+
+    const stemLines = [];
+    const docTarget = bestCluster[0].doc;
+    try {
+      if (typeof docTarget.createTreeWalker === "function" && typeof NodeFilter !== "undefined") {
+        const walker = docTarget.createTreeWalker(qScope || docTarget.body, NodeFilter.SHOW_TEXT, {
+          acceptNode: (node) => {
+            const p = node.parentElement;
+            if (!p || p.closest("[id^='gp-'], [class^='gp-']") || isInsideOpt(p)) return NodeFilter.FILTER_REJECT;
+            const s = (node.nodeValue || "").replace(/\s+/g, " ").trim();
+            if (!s || isNoiseLine(s)) return NodeFilter.FILTER_REJECT;
+            return NodeFilter.FILTER_ACCEPT;
+          }
+        });
+        let tn;
+        while ((tn = walker.nextNode())) {
+          const p = tn.parentElement;
+          const pr = p.getBoundingClientRect();
+          if (pr && pr.height > 0 && pr.bottom <= minOptTop + 8 && pr.top >= Math.max(0, minOptTop - 480)) {
+            const txt = tn.nodeValue.replace(/\s+/g, " ").trim();
+            if (txt && !stemLines.includes(txt)) stemLines.push(txt);
+          }
+        }
+      }
+    } catch (e) {}
+
+    // Fallback stem extraction for environments without TreeWalker or grouped elements
+    if (stemLines.length === 0 && qScope) {
+      const rawLines = (qScope.innerText || qScope.textContent || "")
+        .split(/\r?\n/)
+        .map((l) => l.replace(/\s+/g, " ").trim())
+        .filter((l) => l && !isNoiseLine(l));
+      const optTexts = new Set(bestCluster.map((o) => o.text));
+      const optLetters = new Set(bestCluster.map((o) => o.letter));
+      for (const l of rawLines) {
+        if (optTexts.has(l) || optLetters.has(l.toUpperCase())) continue;
+        if (bestCluster.some((o) => `${o.letter} ${o.text}` === l || `(${o.letter}) ${o.text}` === l)) continue;
+        stemLines.push(l);
+      }
+    }
+
+    const questionStem = stemLines.join(" ").replace(/\s+/g, " ").trim();
+    if (!questionStem || questionStem.length < 6) return null;
+
+    // Detect if there is a large diagram/image inside question stem
+    let hasDiagram = false;
+    try {
+      const media = qScope?.querySelectorAll ? qScope.querySelectorAll("img, canvas, svg") : [];
+      for (const m of media) {
+        if (m.closest("[id^='gp-'], [class^='gp-']")) continue;
+        const mr = m.getBoundingClientRect();
+        if (mr && mr.width >= 55 && mr.height >= 55 && mr.bottom <= minOptTop + 20) {
+          hasDiagram = true;
+          break;
+        }
+      }
+    } catch (e) {}
+
+    const scopeRect = qScope?.getBoundingClientRect ? qScope.getBoundingClientRect() : null;
+    const formattedText = `${questionStem}\n${bestCluster.map((o) => `(${o.letter}) ${o.text}`).join("\n")}`;
+    return {
+      fullText: formattedText,
+      container: qScope || lca,
+      hasDiagram,
+      scopeRect
+    };
+  }
+
+  function directSolveVisibleQuestion(fallbackToCrop = true) {
+    const detected = extractVisiblePageQuestion();
+    if (!detected) {
+      if (fallbackToCrop) {
+        if (activeModal) activeModal.style.display = "none";
+        setTimeout(startScreenCropTool, 60);
+      }
+      return false;
+    }
+
+    lastFormContainer = detected.container || null;
+    lastCropRect = null;
+    lastSelectionContainer = null;
+    lastAllowAutoSelect = true;
+
+    if (detected.hasDiagram && detected.scopeRect && detected.scopeRect.width > 40 && detected.scopeRect.height > 40) {
+      if (activeModal) activeModal.style.display = "none";
+      setTimeout(() => captureAndSolve(detected.scopeRect, detected.fullText), 60);
+      return true;
+    }
+
+    openModalAndSolve(detected.fullText, null, null, 0, { allowAutoSelect: true });
+    return true;
+  }
+
   function syncInlineAutoSelectButton() {
     if (!activeModal) return;
     const toggleBtn = activeModal.querySelector("#gp-auto-select-inline-toggle");
@@ -1595,7 +1903,7 @@
         <div class="gp-qai-brand">
           <div class="gp-qai-logo"></div>
           <span>GP</span>
-          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.53</span>
+          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.54</span>
         </div>
 
         <div class="gp-qai-drag-handle" id="gp-drag-dots-handle" title="Drag to move in all directions">
@@ -1798,10 +2106,14 @@
       }
     }, { signal: gpSignal });
 
-    // Next Question button: Closes modal and opens screen crop immediately
+    // Next Question button: Direct solve without cropping if enabled, else open crop tool
     activeModal.querySelector("#gp-next-question-btn").addEventListener("click", () => {
-      activeModal.style.display = "none";
-      setTimeout(startScreenCropTool, 120);
+      if (directNoCropEnabled) {
+        directSolveVisibleQuestion(true);
+      } else {
+        activeModal.style.display = "none";
+        setTimeout(startScreenCropTool, 120);
+      }
     });
 
     // Explain it button: In-depth step-by-step reasoning
@@ -2196,8 +2508,9 @@
 
   // Initialize
   function init() {
-    safeStorageGet(["gp_auto_select_option"], (data) => {
+    safeStorageGet(["gp_auto_select_option", "gp_direct_no_crop"], (data) => {
       autoSelectEnabled = data.gp_auto_select_option !== false;
+      directNoCropEnabled = data.gp_direct_no_crop !== false;
       syncInlineAutoSelectButton();
     });
     applyStealthAndUnblock();
@@ -2221,11 +2534,15 @@
           "disabled_globally",
           "disabled_host_" + location.hostname,
           "disabled_page_" + location.pathname,
-          "gp_auto_select_option"
+          "gp_auto_select_option",
+          "gp_direct_no_crop"
         ];
         if (Object.prototype.hasOwnProperty.call(changes, "gp_auto_select_option")) {
           autoSelectEnabled = changes.gp_auto_select_option.newValue !== false;
           syncInlineAutoSelectButton();
+        }
+        if (Object.prototype.hasOwnProperty.call(changes, "gp_direct_no_crop")) {
+          directNoCropEnabled = changes.gp_direct_no_crop.newValue !== false;
         }
         if (watchedKeys.slice(0, 4).some((k) => Object.prototype.hasOwnProperty.call(changes, k))) {
           syncKaterVisibility();
@@ -2258,8 +2575,18 @@
           lastFormContainer = null;
           openModalAndSolve(message.question, null, null, 0, { allowAutoSelect: Boolean(selScope) });
         }
-        if (message.action === "TRIGGER_GP_CROP") {
+        if (message.action === "TRIGGER_GP_DIRECT_SOLVE") {
+          directSolveVisibleQuestion(true);
+        }
+        if (message.action === "TRIGGER_GP_FORCE_CROP") {
           startScreenCropTool();
+        }
+        if (message.action === "TRIGGER_GP_CROP") {
+          if (directNoCropEnabled) {
+            directSolveVisibleQuestion(true);
+          } else {
+            startScreenCropTool();
+          }
         }
         if (message.action === "TRIGGER_GP_CHAT") {
           openGpChatModal();
@@ -2274,7 +2601,7 @@
           syncKaterVisibility(true);
         }
         if (typeof sendResponse === "function") {
-          sendResponse({ ok: true, version: "2.8.53" });
+          sendResponse({ ok: true, version: "2.8.54" });
         }
         return false;
       };
