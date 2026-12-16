@@ -601,6 +601,12 @@
   let lastImageBase64 = null;
   let lastImageDataUrl = null;
   let isPinned = false;
+  let lastCropRect = null;
+  let lastFormContainer = null;
+  let lastSelectionContainer = null;
+  let lastAllowAutoSelect = false;
+  let autoSelectEnabled = true;
+  let lastParsedOptionTarget = null;
 
   // 4. Keyboard Shortcuts: Ctrl+E (Crop), Ctrl+K (Chat), Q (Cut/Solve), Esc (Close)
   document.addEventListener("keydown", (e) => {
@@ -708,8 +714,20 @@
         e.preventDefault();
         e.stopPropagation();
         const questionToSolve = currentSelectionText;
+        let selScope = null;
+        try {
+          const s = window.getSelection();
+          if (s && s.rangeCount > 0) {
+            const anc = s.getRangeAt(0).commonAncestorContainer;
+            const ancEl = anc?.nodeType === 1 ? anc : anc?.parentElement;
+            selScope = ancEl?.closest("[class*='question' i], [class*='quiz' i], [role='listitem'], form, main, section, article") || ancEl || null;
+          }
+        } catch (err) {}
+        lastSelectionContainer = selScope;
+        lastCropRect = null;
+        lastFormContainer = null;
         removeFloatingBtn();
-        openModalAndSolve(questionToSolve, null, null);
+        openModalAndSolve(questionToSolve, null, null, 0, { allowAutoSelect: Boolean(selScope) });
       });
 
       document.body.appendChild(floatingBtn);
@@ -774,6 +792,17 @@
       cancelCropTool();
 
       if (rect.width > 15 && rect.height > 10) {
+        lastCropRect = {
+          left: rect.left,
+          top: rect.top,
+          right: rect.right,
+          bottom: rect.bottom,
+          scrollX: window.scrollX,
+          scrollY: window.scrollY
+        };
+        lastFormContainer = null;
+        lastSelectionContainer = null;
+        lastAllowAutoSelect = true;
         const extractedText = extractTextFromCrop(rect);
         captureAndSolve(rect, extractedText);
       }
@@ -1086,7 +1115,7 @@
   let solveSequenceId = 0;
 
   // 10. Open Modal & Solve (Header GP, Question Preview Top Right, Real AI Answer)
-  function openModalAndSolve(questionText, imageBase64 = null, imagePreviewUrl = null, autoRetryAttempt = 0) {
+  function openModalAndSolve(questionText, imageBase64 = null, imagePreviewUrl = null, autoRetryAttempt = 0, meta = {}) {
     const seqId = ++solveSequenceId;
     let cleanQ = (questionText || "").trim();
     if (/^(cut|snip|solve|gp|\[q\]|next question|explain it|copy)+$/i.test(cleanQ)) {
@@ -1094,6 +1123,18 @@
     }
 
     lastSolvedQuestion = cleanQ;
+    lastParsedOptionTarget = null;
+    if (meta && meta.isChatPrompt) {
+      lastCropRect = null;
+      lastFormContainer = null;
+      lastSelectionContainer = null;
+      lastAllowAutoSelect = false;
+    } else if (meta && typeof meta.allowAutoSelect === "boolean") {
+      lastAllowAutoSelect = meta.allowAutoSelect;
+    } else if (!lastCropRect && !lastFormContainer && !lastSelectionContainer && autoRetryAttempt === 0) {
+      lastAllowAutoSelect = Boolean(imageBase64);
+    }
+
     if (autoRetryAttempt === 0) {
       lastImageBase64 = imageBase64 || null;
       lastImageDataUrl = imagePreviewUrl || null;
@@ -1105,6 +1146,9 @@
     if (!activeModal) {
       createModal();
     }
+
+    const optionActionBar = activeModal.querySelector("#gp-option-action-bar");
+    if (optionActionBar) optionActionBar.style.display = "none";
 
     activeModal.style.display = "flex";
 
@@ -1193,10 +1237,332 @@
     );
   }
 
+  function normalizeOptionMatchText(str) {
+    return (str || "")
+      .toLowerCase()
+      .replace(/^\s*(?:option\s*)?(?:\(\s*[a-e1-5]\s*\)|[a-e1-5]\s*[\)\.\:])\s*/i, "")
+      .replace(/[\u200B-\u200D\uFEFF]/g, "")
+      .replace(/\s+/g, " ")
+      .replace(/^[\s"'`.,:;!?-]+|[\s"'`.,:;!?-]+$/g, "")
+      .trim();
+  }
+
+  function parseAnswerOptionTarget(rawMarkdown) {
+    if (!rawMarkdown || /Live AI Busy|No Internet Connection|Please check your internet/i.test(rawMarkdown)) {
+      return null;
+    }
+    const lines = String(rawMarkdown)
+      .split(/\r?\n/)
+      .map((l) => l.replace(/\*\*/g, "").replace(/__/g, "").replace(/`/g, "").trim())
+      .filter(Boolean);
+
+    const priorityLines = [];
+    for (const line of lines) {
+      if (/^(?:Direct\s+Answer|Correct\s+Answer|Answer|Option)\s*[:\-–—]?/i.test(line)) {
+        priorityLines.push(line.replace(/^(?:Direct\s+Answer|Correct\s+Answer|Answer)\s*[:\-–—]?\s*/i, "").trim());
+      }
+    }
+    const candidates = [...priorityLines, ...lines.slice(0, 6)];
+
+    for (const cand of candidates) {
+      let m = cand.match(/^(?:Option\s*)?\(\s*([A-Ea-e1-5])\s*\)\s*(?:[:.\-–—]?\s*(.*))?$/i);
+      if (m) {
+        return { letter: m[1].toUpperCase(), text: (m[2] || "").trim() };
+      }
+      m = cand.match(/^(?:Option\s+)?([A-Ea-e1-5])\s*[\)\.\:]\s+(.+)$/i);
+      if (m) {
+        return { letter: m[1].toUpperCase(), text: (m[2] || "").trim() };
+      }
+    }
+
+    for (const pLine of priorityLines) {
+      const bare = pLine.replace(/^[\(\[]?\s*([A-Ea-e1-5])\s*[\)\]]?$/i, "$1");
+      if (/^[A-Ea-e1-5]$/i.test(bare)) {
+        return { letter: bare.toUpperCase(), text: "" };
+      }
+      if (pLine && pLine.length <= 140 && (lastCropRect || lastFormContainer)) {
+        return { letter: "", text: pLine.trim() };
+      }
+    }
+    return null;
+  }
+
+  function collectOptionSearchDocs() {
+    const docs = [{ doc: document, offsetX: 0, offsetY: 0 }];
+    try {
+      const iframes = document.querySelectorAll("iframe");
+      for (const ifr of iframes) {
+        if (ifr.closest("[id^='gp-'], [class^='gp-']")) continue;
+        try {
+          const iDoc = ifr.contentDocument || ifr.contentWindow?.document;
+          if (iDoc && iDoc.body) {
+            const r = ifr.getBoundingClientRect();
+            docs.push({ doc: iDoc, offsetX: r.left, offsetY: r.top });
+          }
+        } catch (e) {}
+      }
+    } catch (e) {}
+    return docs;
+  }
+
+  function elementOverlapsCrop(el, curCrop, offsetX, offsetY) {
+    const r = el.getBoundingClientRect();
+    if (!r || r.width < 8 || r.height < 8) return false;
+    const adj = {
+      left: r.left + offsetX,
+      right: r.right + offsetX,
+      top: r.top + offsetY,
+      bottom: r.bottom + offsetY,
+      width: r.width,
+      height: r.height
+    };
+    const pad = 18;
+    const interW = Math.min(adj.right, curCrop.right + pad) - Math.max(adj.left, curCrop.left - pad);
+    const interH = Math.min(adj.bottom, curCrop.bottom + pad) - Math.max(adj.top, curCrop.top - pad);
+    if (interW <= 0 || interH <= 0) return false;
+    const centerY = (adj.top + adj.bottom) / 2;
+    const centerX = (adj.left + adj.right) / 2;
+    const centerIn =
+      centerX >= curCrop.left - pad &&
+      centerX <= curCrop.right + pad &&
+      centerY >= curCrop.top - pad &&
+      centerY <= curCrop.bottom + pad;
+    const ratio = (interW * interH) / Math.max(1, adj.width * adj.height);
+    return centerIn || ratio >= 0.3;
+  }
+
+  function scoreOptionCandidate(el, target) {
+    if (!el || el.closest("[id^='gp-'], [class^='gp-']")) return 0;
+    const tag = el.tagName;
+    if (tag === "SCRIPT" || tag === "STYLE" || tag === "SVG" || tag === "PATH" || tag === "BODY" || tag === "HTML") return 0;
+
+    let style;
+    try {
+      style = window.getComputedStyle(el);
+    } catch (e) {
+      return 0;
+    }
+    if (!style || style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return 0;
+
+    const r = el.getBoundingClientRect();
+    const isInput = tag === "INPUT" && (el.type === "radio" || el.type === "checkbox");
+    if (!isInput && (r.width < 14 || r.height < 14 || r.height > 210)) return 0;
+
+    let rawText = "";
+    if (isInput) {
+      const assocLabel =
+        el.closest("label") ||
+        (el.id && el.ownerDocument ? el.ownerDocument.querySelector(`label[for="${CSS.escape(el.id)}"]`) : null);
+      rawText = assocLabel
+        ? (assocLabel.innerText || assocLabel.textContent || "")
+        : (el.parentElement?.innerText || el.value || "");
+    } else {
+      rawText = el.innerText || el.textContent || "";
+    }
+    const cleanText = rawText.replace(/\s+/g, " ").trim();
+    if (!cleanText || cleanText.length > 260) return 0;
+
+    // Reject wrapper containers holding multiple options (e.g. both A & B)
+    const multiOptionHits = cleanText.match(/(?:^|\s)\(?[A-E]\)?\s+[^\s]/g) || [];
+    if (multiOptionHits.length >= 2 && r.height > 85) return 0;
+
+    const normEl = normalizeOptionMatchText(cleanText);
+    const targetLetter = (target.letter || "").toLowerCase();
+    const normTargetText = normalizeOptionMatchText(target.text || "");
+
+    const hasLetterBadge = targetLetter
+      ? new RegExp(`(?:^|\\s)\\(?${targetLetter}\\)?(?:\\.|\\)|:|\\s|$)`, "i").test(cleanText)
+      : false;
+    const startsWithLetter = targetLetter
+      ? new RegExp(`^\\(?${targetLetter}\\)?(?:\\.|\\)|:|\\s|$)`, "i").test(cleanText)
+      : false;
+    const startsWithOtherLetter = targetLetter
+      ? (() => {
+          const lm = cleanText.match(/^\(?([a-e1-5])\)?(?:\.|\)|:|\s)/i);
+          return lm && lm[1].toLowerCase() !== targetLetter;
+        })()
+      : false;
+
+    if (startsWithOtherLetter && !(normTargetText && normEl === normTargetText)) {
+      return 0;
+    }
+
+    let score = 0;
+    if (normTargetText && normEl === normTargetText) {
+      score = startsWithLetter || hasLetterBadge ? 180 : 120;
+    } else if (normTargetText && targetLetter && startsWithLetter && (normEl.includes(normTargetText) || normTargetText.includes(normEl))) {
+      score = 150;
+    } else if (targetLetter && !normTargetText && (cleanText.toUpperCase() === targetLetter || cleanText.toUpperCase() === `(${targetLetter})`)) {
+      score = 110;
+    } else if (normTargetText && normTargetText.length >= 2 && normEl.includes(normTargetText) && !startsWithOtherLetter) {
+      score = hasLetterBadge ? 135 : 85;
+    } else if (targetLetter && hasLetterBadge && normTargetText && el.querySelector("img")) {
+      score = 105;
+    }
+
+    if (score === 0) return 0;
+
+    // Semantic bonus for native radio/checkbox/label/option elements & compact clickable rows
+    const role = (el.getAttribute && el.getAttribute("role")) || "";
+    const cls = typeof el.className === "string" ? el.className : "";
+    if (isInput || tag === "LABEL" || role === "radio" || role === "checkbox" || role === "option") score += 25;
+    if (tag === "BUTTON" || /option|choice|answer/i.test(cls) || el.hasAttribute("tabindex")) score += 15;
+    if (style.cursor === "pointer") score += 10;
+    if (r.width >= 100 && r.height >= 26 && r.height <= 120) score += 8;
+    // Slight preference for tighter single-option rows over oversized containers
+    score -= Math.min(20, Math.floor(r.height / 15));
+    return score;
+  }
+
+  function triggerOptionSelectClick(el) {
+    if (!el) return false;
+    try {
+      const rect = el.getBoundingClientRect();
+      if (rect.top < 0 || rect.bottom > window.innerHeight) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+
+      const doc = el.ownerDocument || document;
+      let assocInput = null;
+      if (el.tagName === "INPUT") {
+        assocInput = el;
+      } else {
+        assocInput =
+          el.querySelector("input[type='radio'], input[type='checkbox']") ||
+          (el.tagName === "LABEL" && el.htmlFor ? doc.getElementById(el.htmlFor) : null);
+      }
+
+      try {
+        el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
+      } catch (e) {}
+      el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      try {
+        el.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true }));
+      } catch (e) {}
+      el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true }));
+      el.click();
+
+      if (assocInput && !assocInput.checked) {
+        assocInput.click();
+        assocInput.dispatchEvent(new Event("input", { bubbles: true }));
+        assocInput.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+
+      const targetHighlight = assocInput && assocInput !== el ? el : el.closest("label, [role='radio'], [role='checkbox'], [class*='option' i], div, li") || el;
+      if (targetHighlight && targetHighlight.style) {
+        const prevOutline = targetHighlight.style.outline;
+        const prevOffset = targetHighlight.style.outlineOffset;
+        targetHighlight.style.outline = "2.5px solid #10b981";
+        targetHighlight.style.outlineOffset = "2px";
+        setTimeout(() => {
+          try {
+            targetHighlight.style.outline = prevOutline;
+            targetHighlight.style.outlineOffset = prevOffset;
+          } catch (e) {}
+        }, 1400);
+      }
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function findAndSelectOptionOnPage(target, isManualClick = false) {
+    if (!target || (!target.letter && !target.text)) return { clicked: false };
+
+    const selector = "input[type='radio'], input[type='checkbox'], label, [role='radio'], [role='checkbox'], [role='option'], button, li, [tabindex], [class*='option' i], [class*='choice' i], [class*='answer' i], div, a";
+    const candidates = [];
+
+    const scanContainer = (rootEl) => {
+      if (!rootEl || !rootEl.querySelectorAll) return;
+      const els = rootEl.querySelectorAll(selector);
+      for (const el of els) {
+        const sc = scoreOptionCandidate(el, target);
+        if (sc > 0) candidates.push({ el, score: sc });
+      }
+    };
+
+    if (lastFormContainer && document.contains(lastFormContainer)) {
+      scanContainer(lastFormContainer);
+    } else if (lastCropRect) {
+      const dx = (lastCropRect.scrollX || 0) - window.scrollX;
+      const dy = (lastCropRect.scrollY || 0) - window.scrollY;
+      const curCrop = {
+        left: lastCropRect.left + dx,
+        right: lastCropRect.right + dx,
+        top: lastCropRect.top + dy,
+        bottom: lastCropRect.bottom + dy
+      };
+      const docs = collectOptionSearchDocs();
+      for (const { doc, offsetX, offsetY } of docs) {
+        const els = doc.querySelectorAll(selector);
+        for (const el of els) {
+          if (!elementOverlapsCrop(el, curCrop, offsetX, offsetY)) continue;
+          const sc = scoreOptionCandidate(el, target);
+          if (sc > 0) candidates.push({ el, score: sc });
+        }
+      }
+    } else if (lastSelectionContainer && document.contains(lastSelectionContainer)) {
+      scanContainer(lastSelectionContainer);
+    } else if (isManualClick || lastAllowAutoSelect) {
+      const docs = collectOptionSearchDocs();
+      for (const { doc } of docs) {
+        scanContainer(doc);
+      }
+    } else {
+      return { clicked: false };
+    }
+
+    if (candidates.length === 0) return { clicked: false };
+
+    // Sort highest score first; if tie/close, prefer innermost element containing no better candidate
+    candidates.sort((a, b) => b.score - a.score);
+    const best = candidates[0];
+    if (!isManualClick && !lastCropRect && !lastFormContainer && best.score < 130) {
+      return { clicked: false };
+    }
+
+    // Check if there is a clickable child/parent with similar score — prefer semantic radio/label/option-row
+    let chosenEl = best.el;
+    const ok = triggerOptionSelectClick(chosenEl);
+    return { clicked: ok, element: chosenEl };
+  }
+
+  function syncInlineAutoSelectButton() {
+    if (!activeModal) return;
+    const toggleBtn = activeModal.querySelector("#gp-auto-select-inline-toggle");
+    if (!toggleBtn) return;
+    toggleBtn.textContent = autoSelectEnabled ? "🎯 Auto: ON" : "🎯 Auto: OFF";
+    toggleBtn.classList.toggle("is-off", !autoSelectEnabled);
+  }
+
   function renderAnswer(rawMarkdown) {
     const answerBlock = activeModal.querySelector("#gp-answer-text");
     const formatted = formatMarkdown(rawMarkdown);
     answerBlock.innerHTML = formatted;
+
+    const actionBar = activeModal.querySelector("#gp-option-action-bar");
+    const selectBtn = activeModal.querySelector("#gp-select-option-btn");
+    const target = parseAnswerOptionTarget(rawMarkdown);
+    lastParsedOptionTarget = target;
+
+    if (actionBar && selectBtn && target && (target.letter || target.text)) {
+      const labelTxt = target.letter ? `(${target.letter})` : `"${target.text.slice(0, 18)}"`;
+      selectBtn.classList.remove("is-selected", "not-found");
+      selectBtn.textContent = `✓ Select ${labelTxt}`;
+      actionBar.style.display = "flex";
+      syncInlineAutoSelectButton();
+
+      if (autoSelectEnabled && lastAllowAutoSelect) {
+        const res = findAndSelectOptionOnPage(target, false);
+        if (res.clicked) {
+          selectBtn.classList.add("is-selected");
+          selectBtn.textContent = `✓ Selected ${labelTxt}`;
+        }
+      }
+    } else if (actionBar) {
+      actionBar.style.display = "none";
+    }
   }
 
   // 11. GP Modal Window Construction
@@ -1219,7 +1585,7 @@
         <div class="gp-qai-brand">
           <div class="gp-qai-logo"></div>
           <span>GP</span>
-          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.51</span>
+          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.52</span>
         </div>
 
         <div class="gp-qai-drag-handle" id="gp-drag-dots-handle" title="Drag to move in all directions">
@@ -1280,6 +1646,15 @@
         <h3 class="gp-qai-answer-title">Answer</h3>
 
         <div class="gp-qai-answer-block" id="gp-answer-text"></div>
+
+        <div class="gp-option-action-bar" id="gp-option-action-bar" style="display: none;">
+          <button type="button" class="gp-select-option-btn" id="gp-select-option-btn" title="Select matching option on page">
+            ✓ Select Option
+          </button>
+          <button type="button" class="gp-auto-select-pill" id="gp-auto-select-inline-toggle" title="Toggle Auto-Select MCQ Option">
+            🎯 Auto: ON
+          </button>
+        </div>
 
         <!-- Interactive Copilot Ask Bar & Prompt Inspiration Library -->
         <div class="gp-ask-bar-container">
@@ -1465,6 +1840,49 @@
       });
     });
 
+    // 1-Click Select Option & Inline Auto-Select Toggle
+    const selectOptionBtn = activeModal.querySelector("#gp-select-option-btn");
+    const autoSelectInlineBtn = activeModal.querySelector("#gp-auto-select-inline-toggle");
+
+    selectOptionBtn?.addEventListener("click", () => {
+      if (!lastParsedOptionTarget) return;
+      const res = findAndSelectOptionOnPage(lastParsedOptionTarget, true);
+      const labelTxt = lastParsedOptionTarget.letter
+        ? `(${lastParsedOptionTarget.letter})`
+        : `"${lastParsedOptionTarget.text.slice(0, 18)}"`;
+      selectOptionBtn.classList.remove("is-selected", "not-found");
+      if (res.clicked) {
+        selectOptionBtn.classList.add("is-selected");
+        selectOptionBtn.textContent = `✓ Selected ${labelTxt}`;
+      } else {
+        selectOptionBtn.classList.add("not-found");
+        selectOptionBtn.textContent = `Option ${labelTxt} Not Found`;
+        setTimeout(() => {
+          selectOptionBtn.classList.remove("not-found");
+          selectOptionBtn.textContent = `✓ Select ${labelTxt}`;
+        }, 1800);
+      }
+    });
+
+    autoSelectInlineBtn?.addEventListener("click", () => {
+      autoSelectEnabled = !autoSelectEnabled;
+      syncInlineAutoSelectButton();
+      try {
+        chrome.storage.sync.set({ gp_auto_select_option: autoSelectEnabled });
+      } catch (e) {}
+      safeStorageSet({ gp_auto_select_option: autoSelectEnabled });
+      if (autoSelectEnabled && lastParsedOptionTarget) {
+        const res = findAndSelectOptionOnPage(lastParsedOptionTarget, true);
+        if (res.clicked && selectOptionBtn) {
+          const labelTxt = lastParsedOptionTarget.letter
+            ? `(${lastParsedOptionTarget.letter})`
+            : `"${lastParsedOptionTarget.text.slice(0, 18)}"`;
+          selectOptionBtn.classList.add("is-selected");
+          selectOptionBtn.textContent = `✓ Selected ${labelTxt}`;
+        }
+      }
+    });
+
     // Copilot Chat Input & Quick Prompts
     const chatInput = activeModal.querySelector("#gp-chat-input");
     const sendChatBtn = activeModal.querySelector("#gp-chat-send-btn");
@@ -1473,7 +1891,7 @@
       const promptText = (chatInput?.value || "").trim();
       if (!promptText) return;
       chatInput.value = "";
-      openModalAndSolve(promptText, null, null);
+      openModalAndSolve(promptText, null, null, 0, { isChatPrompt: true });
     };
 
     chatInput?.addEventListener("keydown", (e) => {
@@ -1747,7 +2165,10 @@
               fullText += "\n" + uniqueOpts.map((opt, i) => `${String.fromCharCode(97 + i)} ${opt}`).join("\n");
             }
 
-            openModalAndSolve(fullText);
+            lastFormContainer = container;
+            lastCropRect = null;
+            lastSelectionContainer = null;
+            openModalAndSolve(fullText, null, null, 0, { allowAutoSelect: true });
           });
 
           titleEl.appendChild(btn);
@@ -1765,6 +2186,10 @@
 
   // Initialize
   function init() {
+    safeStorageGet(["gp_auto_select_option"], (data) => {
+      autoSelectEnabled = data.gp_auto_select_option !== false;
+      syncInlineAutoSelectButton();
+    });
     applyStealthAndUnblock();
     createKaterButton();
     initFormAssistant();
@@ -1785,9 +2210,14 @@
           "kater_always_hide",
           "disabled_globally",
           "disabled_host_" + location.hostname,
-          "disabled_page_" + location.pathname
+          "disabled_page_" + location.pathname,
+          "gp_auto_select_option"
         ];
-        if (watchedKeys.some((k) => Object.prototype.hasOwnProperty.call(changes, k))) {
+        if (Object.prototype.hasOwnProperty.call(changes, "gp_auto_select_option")) {
+          autoSelectEnabled = changes.gp_auto_select_option.newValue !== false;
+          syncInlineAutoSelectButton();
+        }
+        if (watchedKeys.slice(0, 4).some((k) => Object.prototype.hasOwnProperty.call(changes, k))) {
           syncKaterVisibility();
         }
       };
@@ -1804,7 +2234,19 @@
     try {
       const messageListener = (message, _sender, sendResponse) => {
         if (message.action === "TRIGGER_GP_SOLVE" && message.question) {
-          openModalAndSolve(message.question, null, null);
+          let selScope = null;
+          try {
+            const s = window.getSelection();
+            if (s && s.rangeCount > 0) {
+              const anc = s.getRangeAt(0).commonAncestorContainer;
+              const ancEl = anc?.nodeType === 1 ? anc : anc?.parentElement;
+              selScope = ancEl?.closest("[class*='question' i], [class*='quiz' i], [role='listitem'], form, main, section, article") || ancEl || null;
+            }
+          } catch (err) {}
+          lastSelectionContainer = selScope;
+          lastCropRect = null;
+          lastFormContainer = null;
+          openModalAndSolve(message.question, null, null, 0, { allowAutoSelect: Boolean(selScope) });
         }
         if (message.action === "TRIGGER_GP_CROP") {
           startScreenCropTool();
@@ -1822,7 +2264,7 @@
           syncKaterVisibility(true);
         }
         if (typeof sendResponse === "function") {
-          sendResponse({ ok: true, version: "2.8.51" });
+          sendResponse({ ok: true, version: "2.8.52" });
         }
         return false;
       };

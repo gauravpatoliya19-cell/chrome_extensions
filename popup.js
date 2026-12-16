@@ -34,12 +34,16 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   const alwaysHideToggle = document.getElementById("alwaysHideKaterToggle");
+  const autoSelectToggle = document.getElementById("autoSelectOptionToggle");
   const cropNowPopupBtn = document.getElementById("cropNowPopupBtn");
   const restoreKaterPopupBtn = document.getElementById("restoreKaterPopupBtn");
 
-  chrome.storage.local.get(["kater_always_hide"], (data) => {
+  chrome.storage.local.get(["kater_always_hide", "gp_auto_select_option"], (data) => {
     if (alwaysHideToggle) {
       alwaysHideToggle.checked = Boolean(data.kater_always_hide);
+    }
+    if (autoSelectToggle) {
+      autoSelectToggle.checked = data.gp_auto_select_option !== false;
     }
   });
 
@@ -68,6 +72,14 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     });
   };
+
+  if (autoSelectToggle) {
+    autoSelectToggle.addEventListener("change", () => {
+      const enabled = autoSelectToggle.checked;
+      chrome.storage.sync.set({ gp_auto_select_option: enabled });
+      chrome.storage.local.set({ gp_auto_select_option: enabled });
+    });
+  }
 
   if (alwaysHideToggle) {
     alwaysHideToggle.addEventListener("change", () => {
