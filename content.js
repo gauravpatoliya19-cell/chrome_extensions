@@ -258,7 +258,7 @@
     katerBtn.id = "gp-kater-btn";
     katerBtn.title = "Cut Question (Q)";
     katerBtn.innerHTML = `
-      <span class="gp-tooltip">✂️ Cut Question [Q]</span>
+      <span class="gp-tooltip">✂️ Cut Question [G]</span>
       <div id="gp-kater-close-badge" title="Disable Sidebar Icon">✕</div>
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#1e293b" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
         <circle cx="6" cy="18" r="3.2"></circle>
@@ -352,6 +352,7 @@
     let startX = 0, startY = 0;
     let btnStartX = 0, btnStartY = 0;
     let dragThresholdPassed = false;
+    let handledOnMouseUpAt = 0;
 
     // Smooth unrestricted 360-degree mouse dragging in all directions
     katerBtn.addEventListener("mousedown", (e) => {
@@ -393,13 +394,13 @@
         }
       };
 
-      const onMouseUp = () => {
+      const onMouseUp = (upEvent) => {
         if (!isDragging) return;
         isDragging = false;
         katerBtn.classList.remove("gp-dragging");
         document.body.style.userSelect = "";
-        document.removeEventListener("mousemove", onMouseMove);
-        document.removeEventListener("mouseup", onMouseUp);
+        document.removeEventListener("mousemove", onMouseMove, true);
+        document.removeEventListener("mouseup", onMouseUp, true);
 
         if (dragThresholdPassed) {
           try {
@@ -429,16 +430,24 @@
           setTimeout(() => {
             dragThresholdPassed = false;
           }, 120);
+        } else {
+          upEvent?.stopPropagation?.();
+          handledOnMouseUpAt = Date.now();
+          startScreenCropTool();
         }
       };
 
-      document.addEventListener("mousemove", onMouseMove, { passive: false });
-      document.addEventListener("mouseup", onMouseUp, { once: true });
+      document.addEventListener("mousemove", onMouseMove, { capture: true, passive: false });
+      document.addEventListener("mouseup", onMouseUp, { capture: true, once: true });
     });
 
     katerBtn.addEventListener("click", (e) => {
       if (e.target === closeBadge || closeBadge.contains(e.target)) return;
       e.stopPropagation();
+      if (Date.now() - handledOnMouseUpAt < 400) {
+        handledOnMouseUpAt = 0;
+        return;
+      }
       if (dragThresholdPassed) {
         dragThresholdPassed = false;
         return;
@@ -671,6 +680,17 @@
       return;
     }
 
+    if ((e.key === "g" || e.key === "G") && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      if (isCropping) {
+        cancelCropTool();
+      } else {
+        if (activeModal) activeModal.style.display = "none";
+        startScreenCropTool();
+      }
+      return;
+    }
+
     if (e.key === "q" || e.key === "Q" || (e.altKey && e.key.toLowerCase() === "q")) {
       e.preventDefault();
 
@@ -791,10 +811,17 @@
   }
 
   // 6. Bulletproof Screen Cut / Crop Tool
+  let cropWinCleanup = null;
   function startScreenCropTool() {
     if (isCropping && document.getElementById("gp-crop-overlay")) return;
     isCropping = true;
     document.getElementById("gp-crop-overlay")?.remove();
+    if (cropWinCleanup) {
+      try {
+        cropWinCleanup();
+      } catch (e) {}
+      cropWinCleanup = null;
+    }
     if (activeModal) activeModal.style.display = "none";
     document.getElementById("gp-kater-btn")?.classList.remove("gp-kater-expanded");
     safeSendMessage({ action: "WARMUP_BACKEND" });
@@ -804,7 +831,7 @@
 
     const tip = document.createElement("div");
     tip.id = "gp-crop-tip";
-    tip.innerHTML = "✂️ <strong>Cut Question:</strong> Drag mouse over the question to solve (Press Q or Esc to cancel)";
+    tip.innerHTML = "✂️ <strong>Cut Question:</strong> Drag mouse over the question to solve (Press G, Q or Esc to cancel)";
     overlay.appendChild(tip);
 
     const cropBox = document.createElement("div");
@@ -814,19 +841,7 @@
 
     let startX = 0, startY = 0, dragging = false;
 
-    overlay.onmousedown = (e) => {
-      startX = e.clientX;
-      startY = e.clientY;
-      dragging = true;
-      tip.style.display = "none";
-      cropBox.style.left = `${startX}px`;
-      cropBox.style.top = `${startY}px`;
-      cropBox.style.width = "0px";
-      cropBox.style.height = "0px";
-      cropBox.style.display = "block";
-    };
-
-    overlay.onmousemove = (e) => {
+    const onCropMove = (e) => {
       if (!dragging) return;
       const curX = e.clientX;
       const curY = e.clientY;
@@ -842,7 +857,7 @@
       cropBox.style.height = `${h}px`;
     };
 
-    overlay.onmouseup = (e) => {
+    const onCropUp = () => {
       if (!dragging) return;
       dragging = false;
 
@@ -862,8 +877,29 @@
         lastSelectionContainer = null;
         lastAllowAutoSelect = true;
         const extractedText = extractTextFromCrop(rect);
-        captureAndSolve(rect, extractedText);
+        captureAndSolve(rect, extractedText, false);
       }
+    };
+
+    overlay.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      startX = e.clientX;
+      startY = e.clientY;
+      dragging = true;
+      tip.style.display = "none";
+      cropBox.style.left = `${startX}px`;
+      cropBox.style.top = `${startY}px`;
+      cropBox.style.width = "0px";
+      cropBox.style.height = "0px";
+      cropBox.style.display = "block";
+    }, { capture: true });
+
+    window.addEventListener("mousemove", onCropMove, { capture: true, passive: true });
+    window.addEventListener("mouseup", onCropUp, { capture: true });
+    cropWinCleanup = () => {
+      window.removeEventListener("mousemove", onCropMove, true);
+      window.removeEventListener("mouseup", onCropUp, true);
     };
 
     document.body.appendChild(overlay);
@@ -871,6 +907,12 @@
 
   function cancelCropTool() {
     isCropping = false;
+    if (cropWinCleanup) {
+      try {
+        cropWinCleanup();
+      } catch (e) {}
+      cropWinCleanup = null;
+    }
     const overlay = document.getElementById("gp-crop-overlay");
     if (overlay) overlay.remove();
     const tip = document.getElementById("gp-crop-tip");
@@ -1070,10 +1112,15 @@
   }
 
   // 8. Capture Visible Tab, Crop Canvas, Store Cut Image & Solve
-  function captureAndSolve(rect, extractedText) {
+  function captureAndSolve(rect, extractedText, silentMode = false) {
     safeSendMessage({ action: "CAPTURE_SCREEN_TAB" }, (response) => {
       let imageBase64 = null;
       let dataUrlResult = null;
+      const solveMeta = {
+        allowAutoSelect: true,
+        silent: Boolean(silentMode),
+        forceShowModal: !silentMode
+      };
 
       if (response && response.success && response.dataUrl) {
         try {
@@ -1131,22 +1178,22 @@
               gp_last_cut_time: Date.now()
             });
 
-            openModalAndSolve(extractedText, imageBase64, dataUrlResult);
+            openModalAndSolve(extractedText, imageBase64, dataUrlResult, 0, solveMeta);
           };
 
           img.onerror = () => {
-            openModalAndSolve(extractedText, null, null);
+            openModalAndSolve(extractedText, null, null, 0, solveMeta);
           };
 
           img.src = response.dataUrl;
           return;
         } catch (e) {
-          openModalAndSolve(extractedText, null, null);
+          openModalAndSolve(extractedText, null, null, 0, solveMeta);
           return;
         }
       }
 
-      openModalAndSolve(extractedText, null, null);
+      openModalAndSolve(extractedText, null, null, 0, solveMeta);
     });
   }
 
@@ -2054,7 +2101,7 @@
 
     if (detected.hasDiagram && detected.scopeRect && detected.scopeRect.width > 40 && detected.scopeRect.height > 40) {
       if (activeModal) activeModal.style.display = "none";
-      setTimeout(() => captureAndSolve(detected.scopeRect, detected.fullText), 60);
+      setTimeout(() => captureAndSolve(detected.scopeRect, detected.fullText, Boolean(autoSelectEnabled || forceAutoSelect)), 60);
       return true;
     }
 
@@ -2149,7 +2196,7 @@
         <div class="gp-qai-brand">
           <div class="gp-qai-logo"></div>
           <span>GP</span>
-          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.70</span>
+          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.71</span>
         </div>
 
         <div class="gp-qai-drag-handle" id="gp-drag-dots-handle" title="Drag to move in all directions">
@@ -2963,7 +3010,7 @@
           syncKaterVisibility(true);
         }
         if (typeof sendResponse === "function") {
-          sendResponse({ ok: true, version: "2.8.70" });
+          sendResponse({ ok: true, version: "2.8.71" });
         }
         return false;
       };
