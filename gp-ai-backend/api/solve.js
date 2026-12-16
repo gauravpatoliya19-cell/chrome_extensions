@@ -186,11 +186,11 @@ export async function POST(request) {
 
   const systemContent = isMCQ
     ? 'You are GP, an exact multilingual exam solver (Gujarati, Hindi, English, and all world languages). Write "Fact: <1 concise sentence>" FIRST, then "Answer: **(Letter) Exact Option Text**" verbatim.'
-    : "You are GP, a fast multilingual academic AI assistant. Output the **Direct Answer** in bold first, then a concise explanation.";
+    : "You are GP, a fast multilingual academic AI assistant. Output the **Direct Answer** in bold first, then a concise explanation. NEVER invent (A)/(B)/(C)/(D) option letters if no MCQ options are given.";
 
   const textPrompt = isMCQ
     ? `Analyze carefully in the question's original language and verify ALL options word-for-word before choosing.\nWrite "Fact:" with ONE brief sentence verifying the answer, then "Answer: **(Letter) Exact Option Text**" verbatim.\n\n${cleanQ}`
-    : `${cleanQ}\n\nState the **Direct Answer** in bold first, followed by a concise ${isExplain ? "step-by-step " : ""}explanation.`;
+    : `${cleanQ}\n\nState the **Direct Answer** in bold first, followed by a concise ${isExplain ? "step-by-step " : ""}explanation. Do NOT output (A)/(B)/(C)/(D) option letters if none exist in the input.`;
 
   const groqKeys = parseKeys(process.env.GROQ_API_KEYS || process.env.GROQ_API_KEY);
   const geminiKeys = parseKeys(process.env.GEMINI_API_KEYS || process.env.GEMINI_API_KEY);
@@ -200,10 +200,13 @@ export async function POST(request) {
 
   // 1. Server-Managed Keys (Zero wait, hidden securely on Vercel!)
   if (needVisionFirst) {
+    const visionInstruction = `Read everything in this image accurately in its original language.
+- ONLY if actual multiple-choice options (A, B, C, D or 1, 2, 3, 4) visibly exist in the image, write "Fact:" (1 concise sentence) then "Answer: **(Letter) Exact Option Text**".
+- If there are NO A/B/C/D MCQ options in the image (e.g. a chat message, job/internship post, notice, article, or open question), do NOT invent or mention any (A)/(B)/(C)/(D) option letters — simply give the **Direct Answer** or clear summary in bold first.`;
     for (const key of geminiKeys) {
       const gRes = await callGemini(
         key,
-        "Solve the question shown in the image accurately in its original language. Write Fact: (1 concise sentence) then Answer: **(Letter) Exact Option Text** if MCQ, or **Direct Answer** first.",
+        visionInstruction,
         imageBase64,
         isExplain
       );
@@ -214,7 +217,7 @@ export async function POST(request) {
       {
         role: "user",
         content: [
-          { type: "text", text: "Read and solve the question in this image accurately in its original language." },
+          { type: "text", text: visionInstruction },
           { type: "image_url", image_url: { url: dataUrl } }
         ]
       }
@@ -288,10 +291,10 @@ export async function POST(request) {
   // 2. Cloud Auto-API Fallback (runs from Vercel datacenter IP, independent of user browser IP)
   if (needVisionFirst || (hasImage && isGenericExplain)) {
     const dataUrl = imageBase64.startsWith("data:") ? imageBase64 : `data:image/jpeg;base64,${imageBase64}`;
-    const visPrompt = `You are GP, an accurate multilingual exam solver (English, Gujarati, Hindi, etc.).
+    const visPrompt = `You are GP, an accurate multilingual AI reader and exam solver (English, Gujarati, Hindi, etc.).
 Look closely at the image and read every word accurately in its original language.
-- If MCQ options exist: first write "Fact:" (1 concise sentence), then "Answer: **(Letter) Exact Option Text**".
-- If no options exist: write **Direct Answer** in bold first, followed by brief steps.`;
+- ONLY if actual MCQ options (A, B, C, D or 1, 2, 3, 4) visibly exist in the image: write "Fact:" (1 concise sentence), then "Answer: **(Letter) Exact Option Text**".
+- If NO MCQ options exist (e.g., chat message, notice, job/internship details, poster, paragraph, or open question): do NOT invent or guess (A)/(B)/(C)/(D) options — write **Direct Answer** (or key answer/summary) in bold first, followed by brief details.`;
     const visMessages = [
       { role: "user", content: [{ type: "text", text: visPrompt }, { type: "image_url", image_url: { url: dataUrl } }] }
     ];

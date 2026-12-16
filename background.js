@@ -1,7 +1,7 @@
 // Background Service Worker - GP AI Exam Solver (v2.8.49)
 // Default Vercel AI Backend + Multi-Provider Auto-API Fallback
 
-const GP_SCRIPT_VERSION = "2.8.73";
+const GP_SCRIPT_VERSION = "2.8.74";
 const DEFAULT_GP_BACKEND_URL = "https://chromeextensions-seven.vercel.app/api/solve";
 
 function isInjectableUrl(url) {
@@ -1397,8 +1397,8 @@ function extractMCQ(rawText) {
     m = line.match(/^(?:option|choice|opt)\s*([A-Da-d1-4]|[ivxIVX]{1,4})\b[\.\:\-\s]*(.+)$/i);
     if (m) return [{ rawLetter: m[1], text: m[2] }];
 
-    // 6. Bullets (●, ○, •, ■)
-    m = line.match(/^([○⚪●•■\-])\s*(.+)$/);
+    // 6. Radio circle glyphs only (never treat plain dashes or general bullet lists as MCQ options)
+    m = line.match(/^([○⚪●])\s*(.+)$/);
     if (m) return [{ rawLetter: "", text: m[2] }];
 
     // 7. Bare single letter prefix (e.g. "a The Hind", "અ ગુજરાત", "૧ 100")
@@ -1469,6 +1469,11 @@ function extractMCQ(rawText) {
   finalQuestion = finalQuestion.replace(/\b\d+\s*mark[s]?\b/gi, "").replace(/\bnegative[:\s0-9\.]*\b/gi, "").trim();
 
   // Normalize option letters to (A), (B), (C), (D) across Latin, Gujarati, and Devanagari markers
+  const hasAnyExplicitMarker = finalOptions.some((o) => Boolean((o.rawLetter || "").trim()));
+  if (!hasAnyExplicitMarker && !isQuestionLine(finalQuestion)) {
+    return { question: "", options: [] };
+  }
+
   const rawLettersSet = new Set(finalOptions.map((o) => (o.rawLetter || "").trim()));
   const isGujKhaSet = rawLettersSet.has("ખ") || rawLettersSet.has("ઘ");
   const isDevKhaSet = rawLettersSet.has("ख") || rawLettersSet.has("घ");
@@ -1487,6 +1492,14 @@ function extractMCQ(rawText) {
 
     return { letter, text: opt.text };
   });
+
+  if (normalizedOptions.length < 2 || !finalQuestion) {
+    return { question: "", options: [] };
+  }
+  const letters = normalizedOptions.map((o) => o.letter);
+  if (!letters.includes("A") || !letters.includes("B")) {
+    return { question: "", options: [] };
+  }
 
   return { question: finalQuestion || lines[0] || "", options: normalizedOptions };
 }

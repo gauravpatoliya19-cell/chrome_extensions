@@ -1651,16 +1651,34 @@
     }
   }
 
-  function findAndSelectOptionOnPage(target, isManualClick = false) {
-    if (!target || (!target.letter && !target.text)) return { clicked: false };
+  function findBestOptionCandidateOnPage(target, isManualClick = false) {
+    if (!target || (!target.letter && !target.text)) return { found: false };
 
     const selector = "input[type='radio'], input[type='checkbox'], label, [role='radio'], [role='checkbox'], [role='option'], button, li, [tabindex], [class*='option' i], [class*='choice' i], [class*='answer' i], div, a";
     const candidates = [];
+    const allowLooseTextOnly = Boolean(lastFormContainer || aboveOptDetected);
+
+    const isEligibleCandidate = (el) => {
+      if (!target.letter && !allowLooseTextOnly) {
+        const tag = el.tagName;
+        const role = (el.getAttribute && el.getAttribute("role")) || "";
+        const cls = typeof el.className === "string" ? el.className : "";
+        return (
+          (tag === "INPUT" && (el.type === "radio" || el.type === "checkbox")) ||
+          role === "radio" ||
+          role === "checkbox" ||
+          role === "option" ||
+          /\b(?:mcq[-_ ]?)?(?:option|choice|answer)\b/i.test(cls)
+        );
+      }
+      return true;
+    };
 
     const scanContainer = (rootEl) => {
       if (!rootEl || !rootEl.querySelectorAll) return;
       const els = rootEl.querySelectorAll(selector);
       for (const el of els) {
+        if (!isEligibleCandidate(el)) continue;
         const sc = scoreOptionCandidate(el, target);
         if (sc > 0) candidates.push({ el, score: sc });
       }
@@ -1690,6 +1708,7 @@
       for (const { doc, offsetX, offsetY } of docs) {
         const els = doc.querySelectorAll(selector);
         for (const el of els) {
+          if (!isEligibleCandidate(el)) continue;
           if (!elementOverlapsCrop(el, curCrop, offsetX, offsetY)) continue;
           const sc = scoreOptionCandidate(el, target);
           if (sc > 0) candidates.push({ el, score: sc });
@@ -1707,19 +1726,22 @@
       }
     }
 
-    if (candidates.length === 0) return { clicked: false };
+    if (candidates.length === 0) return { found: false };
 
     // Sort highest score first; if tie/close, prefer innermost element containing no better candidate
     candidates.sort((a, b) => b.score - a.score);
     const best = candidates[0];
     if (!isManualClick && !usedStrictScope && best.score < 120) {
-      return { clicked: false };
+      return { found: false };
     }
+    return { found: true, element: best.el, score: best.score };
+  }
 
-    // Check if there is a clickable child/parent with similar score — prefer semantic radio/label/option-row
-    let chosenEl = best.el;
-    const ok = triggerOptionSelectClick(chosenEl);
-    return { clicked: ok, element: chosenEl };
+  function findAndSelectOptionOnPage(target, isManualClick = false) {
+    const match = findBestOptionCandidateOnPage(target, isManualClick);
+    if (!match.found || !match.element) return { clicked: false };
+    const ok = triggerOptionSelectClick(match.element);
+    return { clicked: ok, element: match.element };
   }
 
   function extractVisiblePageQuestion() {
@@ -2152,11 +2174,13 @@
     const actionBar = activeModal.querySelector("#gp-option-action-bar");
     const selectBtn = activeModal.querySelector("#gp-select-option-btn");
     const target = parseAnswerOptionTarget(rawMarkdown);
-    lastParsedOptionTarget = target;
+    const matchPreview = target ? findBestOptionCandidateOnPage(target, false) : { found: false };
+    const hasMcqOnPage = Boolean(matchPreview.found || lastFormContainer || (aboveOptDetected && target?.letter));
+    lastParsedOptionTarget = hasMcqOnPage ? target : null;
 
     const aboveBtn = document.getElementById("gp-above-opt-btn");
     let didAutoSelect = false;
-    if (actionBar && selectBtn && target && (target.letter || target.text)) {
+    if (actionBar && selectBtn && target && (target.letter || target.text) && hasMcqOnPage) {
       const labelTxt = target.letter ? `(${target.letter})` : `"${target.text.slice(0, 18)}"`;
       selectBtn.classList.remove("is-selected", "not-found");
       selectBtn.textContent = `✓ Select ${labelTxt}`;
@@ -2164,7 +2188,9 @@
       syncInlineAutoSelectButton();
 
       if ((autoSelectEnabled && lastAllowAutoSelect) || forceAutoSelectCurrent) {
-        const res = findAndSelectOptionOnPage(target, false);
+        const res = matchPreview.found && matchPreview.element
+          ? { clicked: triggerOptionSelectClick(matchPreview.element), element: matchPreview.element }
+          : findAndSelectOptionOnPage(target, false);
         if (res.clicked) {
           didAutoSelect = true;
           lastSilentAnswerMarkdown = rawMarkdown;
@@ -2219,7 +2245,7 @@
         <div class="gp-qai-brand">
           <div class="gp-qai-logo"></div>
           <span>GP</span>
-          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.73</span>
+          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.74</span>
         </div>
 
         <div class="gp-qai-drag-handle" id="gp-drag-dots-handle" title="Drag to move in all directions">
@@ -3039,7 +3065,7 @@
           syncKaterVisibility(true);
         }
         if (typeof sendResponse === "function") {
-          sendResponse({ ok: true, version: "2.8.73" });
+          sendResponse({ ok: true, version: "2.8.74" });
         }
         return false;
       };
