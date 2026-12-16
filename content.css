@@ -1093,6 +1093,43 @@
   box-shadow: 0 4px 10px rgba(37, 99, 235, 0.35) !important;
 }
 
+/* Floating GP Auto-Solve Button Above Option A */
+#gp-above-opt-btn {
+  position: fixed !important;
+  z-index: 2147483644 !important;
+  display: none;
+  align-items: center !important;
+  gap: 5px !important;
+  background: linear-gradient(135deg, #2563eb, #1d4ed8) !important;
+  color: #ffffff !important;
+  border: none !important;
+  border-radius: 16px !important;
+  padding: 5px 12px !important;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  line-height: 1.2 !important;
+  cursor: pointer !important;
+  box-shadow: 0 3px 10px rgba(37, 99, 235, 0.32) !important;
+  transition: transform 0.15s ease, box-shadow 0.15s ease, background 0.15s ease !important;
+  user-select: none !important;
+}
+
+#gp-above-opt-btn:hover {
+  transform: scale(1.04) !important;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.45) !important;
+}
+
+#gp-above-opt-btn.is-solving {
+  background: #475569 !important;
+  cursor: wait !important;
+}
+
+#gp-above-opt-btn.is-selected {
+  background: #10b981 !important;
+  box-shadow: 0 3px 10px rgba(16, 185, 129, 0.38) !important;
+}
+
 /* LaTeX Equation Formatting */
 .gp-math {
   font-family: "Cambria Math", "Times New Roman", "KaTeX_Math", serif;

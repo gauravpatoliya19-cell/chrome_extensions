@@ -19,6 +19,7 @@
       "gp-floating-dock",
       "gp-dock-open",
       "gp-kater-btn",
+      "gp-above-opt-btn",
       "gp-restore-dock",
       "gp-modal",
       "gp-floating-btn",
@@ -611,6 +612,10 @@
   let lastAllowAutoSelect = false;
   let autoSelectEnabled = true;
   let directNoCropEnabled = true;
+  let forceAutoSelectCurrent = false;
+  let aboveOptDetected = null;
+  let aboveOptSolvedKey = "";
+  let aboveOptSyncTimer = null;
   let lastParsedOptionTarget = null;
 
   // 4. Keyboard Shortcuts: Ctrl+E (Crop), Ctrl+K (Chat), Q (Cut/Solve), Esc (Close)
@@ -1149,10 +1154,13 @@
       lastFormContainer = null;
       lastSelectionContainer = null;
       lastAllowAutoSelect = false;
+      forceAutoSelectCurrent = false;
     } else if (meta && typeof meta.allowAutoSelect === "boolean") {
       lastAllowAutoSelect = meta.allowAutoSelect;
+      forceAutoSelectCurrent = Boolean(meta.forceAutoSelect);
     } else if (!lastCropRect && !lastFormContainer && !lastSelectionContainer && autoRetryAttempt === 0) {
       lastAllowAutoSelect = Boolean(imageBase64);
+      forceAutoSelectCurrent = false;
     }
 
     if (autoRetryAttempt === 0) {
@@ -1816,12 +1824,13 @@
     return {
       fullText: formattedText,
       container: qScope || lca,
+      firstOptionRect: bestCluster[0].rect,
       hasDiagram,
       scopeRect
     };
   }
 
-  function directSolveVisibleQuestion(fallbackToCrop = true) {
+  function directSolveVisibleQuestion(fallbackToCrop = true, forceAutoSelect = false) {
     const detected = extractVisiblePageQuestion();
     if (!detected) {
       if (fallbackToCrop) {
@@ -1835,6 +1844,7 @@
     lastCropRect = null;
     lastSelectionContainer = null;
     lastAllowAutoSelect = true;
+    forceAutoSelectCurrent = Boolean(forceAutoSelect);
 
     if (detected.hasDiagram && detected.scopeRect && detected.scopeRect.width > 40 && detected.scopeRect.height > 40) {
       if (activeModal) activeModal.style.display = "none";
@@ -1842,7 +1852,7 @@
       return true;
     }
 
-    openModalAndSolve(detected.fullText, null, null, 0, { allowAutoSelect: true });
+    openModalAndSolve(detected.fullText, null, null, 0, { allowAutoSelect: true, forceAutoSelect: Boolean(forceAutoSelect) });
     return true;
   }
 
@@ -1864,6 +1874,7 @@
     const target = parseAnswerOptionTarget(rawMarkdown);
     lastParsedOptionTarget = target;
 
+    const aboveBtn = document.getElementById("gp-above-opt-btn");
     if (actionBar && selectBtn && target && (target.letter || target.text)) {
       const labelTxt = target.letter ? `(${target.letter})` : `"${target.text.slice(0, 18)}"`;
       selectBtn.classList.remove("is-selected", "not-found");
@@ -1871,15 +1882,31 @@
       actionBar.style.display = "flex";
       syncInlineAutoSelectButton();
 
-      if (autoSelectEnabled && lastAllowAutoSelect) {
+      if ((autoSelectEnabled && lastAllowAutoSelect) || forceAutoSelectCurrent) {
         const res = findAndSelectOptionOnPage(target, false);
         if (res.clicked) {
           selectBtn.classList.add("is-selected");
           selectBtn.textContent = `✓ Selected ${labelTxt}`;
+          if (aboveBtn) {
+            aboveOptSolvedKey = aboveOptDetected?.fullText || lastSolvedQuestion || "";
+            aboveBtn.classList.remove("is-solving");
+            aboveBtn.classList.add("is-selected");
+            aboveBtn.textContent = `✓ Selected ${labelTxt}`;
+          }
+        } else if (aboveBtn) {
+          aboveBtn.classList.remove("is-solving");
+          aboveBtn.textContent = "⚡ GP Auto";
         }
+      } else if (aboveBtn) {
+        aboveBtn.classList.remove("is-solving");
+        aboveBtn.textContent = "⚡ GP Auto";
       }
-    } else if (actionBar) {
-      actionBar.style.display = "none";
+    } else {
+      if (actionBar) actionBar.style.display = "none";
+      if (aboveBtn) {
+        aboveBtn.classList.remove("is-solving");
+        aboveBtn.textContent = "⚡ GP Auto";
+      }
     }
   }
 
@@ -1903,7 +1930,7 @@
         <div class="gp-qai-brand">
           <div class="gp-qai-logo"></div>
           <span>GP</span>
-          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.54</span>
+          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.55</span>
         </div>
 
         <div class="gp-qai-drag-handle" id="gp-drag-dots-handle" title="Drag to move in all directions">
@@ -2501,9 +2528,89 @@
     scanAndInject();
 
     try {
-      formObserver = new MutationObserver(() => scanAndInject());
+      formObserver = new MutationObserver(() => {
+        scanAndInject();
+        scheduleAboveOptionSync();
+      });
       formObserver.observe(document.body, { childList: true, subtree: true });
     } catch (e) {}
+  }
+
+  function ensureAboveOptionButton() {
+    let btn = document.getElementById("gp-above-opt-btn");
+    if (btn) return btn;
+    btn = document.createElement("button");
+    btn.id = "gp-above-opt-btn";
+    btn.type = "button";
+    btn.textContent = "⚡ GP Auto";
+    btn.title = "Click to solve question & auto-select option";
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      btn.classList.remove("is-selected");
+      btn.classList.add("is-solving");
+      btn.textContent = "⏳ Solving...";
+      const ok = directSolveVisibleQuestion(false, true);
+      if (!ok) {
+        btn.classList.remove("is-solving");
+        btn.textContent = "⚡ GP Auto";
+      }
+    });
+    document.body.appendChild(btn);
+    return btn;
+  }
+
+  function syncAboveOptionButton() {
+    if (!isExtensionValid() || !document.body) return;
+    safeStorageGet(
+      ["disabled_globally", "disabled_host_" + location.hostname, "disabled_page_" + location.pathname],
+      (data) => {
+        const isDisabledPage =
+          Boolean(data.disabled_globally) ||
+          Boolean(data["disabled_host_" + location.hostname]) ||
+          Boolean(data["disabled_page_" + location.pathname]);
+        const existingBtn = document.getElementById("gp-above-opt-btn");
+
+        if (isDisabledPage || document.querySelector(".gp-form-btn")) {
+          if (existingBtn) existingBtn.style.display = "none";
+          return;
+        }
+
+        const detected = extractVisiblePageQuestion();
+        aboveOptDetected = detected;
+        if (!detected || !detected.firstOptionRect) {
+          if (existingBtn) existingBtn.style.display = "none";
+          return;
+        }
+
+        const btn = ensureAboveOptionButton();
+        if (!btn.classList.contains("is-solving")) {
+          if (detected.fullText !== aboveOptSolvedKey) {
+            btn.classList.remove("is-selected");
+            btn.textContent = "⚡ GP Auto";
+          }
+        }
+
+        const optRect = detected.firstOptionRect;
+        const btnW = 112;
+        const topPx = Math.max(8, Math.round(optRect.top - 32));
+        const leftPx = Math.min(
+          Math.max(8, (window.innerWidth || 1280) - btnW - 12),
+          Math.max(8, Math.round(optRect.right - btnW))
+        );
+        btn.style.top = `${topPx}px`;
+        btn.style.left = `${leftPx}px`;
+        btn.style.display = "inline-flex";
+      }
+    );
+  }
+
+  function scheduleAboveOptionSync() {
+    if (aboveOptSyncTimer) clearTimeout(aboveOptSyncTimer);
+    aboveOptSyncTimer = setTimeout(() => {
+      aboveOptSyncTimer = null;
+      syncAboveOptionButton();
+    }, 120);
   }
 
   // Initialize
@@ -2516,6 +2623,9 @@
     applyStealthAndUnblock();
     createKaterButton();
     initFormAssistant();
+    syncAboveOptionButton();
+    window.addEventListener("scroll", scheduleAboveOptionSync, { passive: true, signal: gpSignal });
+    window.addEventListener("resize", scheduleAboveOptionSync, { passive: true, signal: gpSignal });
   }
 
   if (document.readyState === "loading") {
@@ -2546,6 +2656,7 @@
         }
         if (watchedKeys.slice(0, 4).some((k) => Object.prototype.hasOwnProperty.call(changes, k))) {
           syncKaterVisibility();
+          scheduleAboveOptionSync();
         }
       };
       chrome.storage.onChanged.addListener(storageChangeListener);
@@ -2601,7 +2712,7 @@
           syncKaterVisibility(true);
         }
         if (typeof sendResponse === "function") {
-          sendResponse({ ok: true, version: "2.8.54" });
+          sendResponse({ ok: true, version: "2.8.55" });
         }
         return false;
       };
