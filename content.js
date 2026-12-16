@@ -14,6 +14,19 @@
   let formObserver = null;
   let katerProximityTimer = null;
 
+  const GP_UI_ROOT_SELECTOR = [
+    "#gp-floating-dock",
+    "#gp-dock-open",
+    "#gp-kater-btn",
+    "#gp-above-opt-btn",
+    "#gp-restore-dock",
+    "#gp-modal",
+    "#gp-floating-btn",
+    "#gp-crop-overlay",
+    "#gp-crop-tip",
+    "#gp-disable-dialog-overlay"
+  ].join(", ");
+
   function removeGpElements() {
     [
       "gp-floating-dock",
@@ -171,7 +184,7 @@
         eventName,
         (e) => {
           // If within extension UI, do not interfere
-          if (e.target && e.target.closest && e.target.closest("[id^='gp-'], [class^='gp-']")) {
+          if (e.target && e.target.closest && e.target.closest(GP_UI_ROOT_SELECTOR)) {
             return;
           }
           e.stopPropagation();
@@ -863,7 +876,7 @@
 
     const isExtensionNode = (el) => {
       if (!el) return false;
-      return !!el.closest("[id^='gp-'], [class^='gp-']");
+      return !!el.closest(GP_UI_ROOT_SELECTOR);
     };
 
     const isGarbage = (txt) => {
@@ -1343,7 +1356,7 @@
     try {
       const iframes = document.querySelectorAll("iframe");
       for (const ifr of iframes) {
-        if (ifr.closest("[id^='gp-'], [class^='gp-']")) continue;
+        if (ifr.closest(GP_UI_ROOT_SELECTOR)) continue;
         try {
           const iDoc = ifr.contentDocument || ifr.contentWindow?.document;
           if (iDoc && iDoc.body) {
@@ -1420,7 +1433,7 @@
   }
 
   function scoreOptionCandidate(el, target) {
-    if (!el || el.closest("[id^='gp-'], [class^='gp-']")) return 0;
+    if (!el || el.closest(GP_UI_ROOT_SELECTOR)) return 0;
     const tag = el.tagName;
     if (tag === "SCRIPT" || tag === "STYLE" || tag === "SVG" || tag === "PATH" || tag === "BODY" || tag === "HTML") return 0;
 
@@ -1638,7 +1651,7 @@
       if (!t) return true;
       const s = t.replace(/\s+/g, " ").trim();
       if (!s) return true;
-      if (/^(?:question|q\.?)\s*\d+\s*(?:\/\s*\d+)?$/i.test(s)) return true;
+      if (/^(?:question|q\.?)\s*\d*\s*(?:\/\s*\d+)?$/i.test(s)) return true;
       if (/^[+\-]?\d+(?:\.\d+)?\s*\/\s*[+\-]?\d+(?:\.\d+)?$/.test(s)) return true;
       if (/^(clear answer|previous|next|save\s*&\s*next|mark for review|bookmark|skip|submit|report|flag)$/i.test(s)) return true;
       if (/^(max\s*marks?|pass|duration|time\s*left|attempted|unattempted|bookmarked)\b/i.test(s)) return true;
@@ -1653,7 +1666,7 @@
       if (!rootEl || !rootEl.querySelectorAll) return;
       const nodes = rootEl.querySelectorAll(optSelector);
       for (const el of nodes) {
-        if (!el || el.closest("[id^='gp-'], [class^='gp-']")) continue;
+        if (!el || el.closest(GP_UI_ROOT_SELECTOR)) continue;
         let style;
         try {
           style = window.getComputedStyle(el);
@@ -1858,7 +1871,7 @@
           const walker = docTarget.createTreeWalker(scopeEl, NodeFilter.SHOW_TEXT, {
             acceptNode: (node) => {
               const p = node.parentElement;
-              if (!p || p.closest("[id^='gp-'], [class^='gp-']") || isInsideOpt(p)) return NodeFilter.FILTER_REJECT;
+              if (!p || p.closest(GP_UI_ROOT_SELECTOR) || isInsideOpt(p)) return NodeFilter.FILTER_REJECT;
               const s = (node.nodeValue || "").replace(/\s+/g, " ").trim();
               if (!s || isNoiseLine(s)) return NodeFilter.FILTER_REJECT;
               return NodeFilter.FILTER_ACCEPT;
@@ -1925,7 +1938,7 @@
       const media = qScope?.querySelectorAll ? qScope.querySelectorAll("img, canvas, svg") : [];
       for (const m of media) {
         if (!m || !["IMG", "CANVAS", "SVG"].includes(m.tagName)) continue;
-        if (m.closest("[id^='gp-'], [class^='gp-']")) continue;
+        if (m.closest(GP_UI_ROOT_SELECTOR)) continue;
         const mr = m.getBoundingClientRect();
         if (mr && mr.width >= 55 && mr.height >= 55 && mr.bottom <= minOptTop + 20) {
           hasDiagram = true;
@@ -2058,7 +2071,7 @@
         <div class="gp-qai-brand">
           <div class="gp-qai-logo"></div>
           <span>GP</span>
-          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.60</span>
+          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.61</span>
         </div>
 
         <div class="gp-qai-drag-handle" id="gp-drag-dots-handle" title="Drag to move in all directions">
@@ -2841,7 +2854,7 @@
           syncKaterVisibility(true);
         }
         if (typeof sendResponse === "function") {
-          sendResponse({ ok: true, version: "2.8.60" });
+          sendResponse({ ok: true, version: "2.8.61" });
         }
         return false;
       };
