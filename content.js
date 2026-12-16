@@ -613,6 +613,8 @@
   let autoSelectEnabled = true;
   let directNoCropEnabled = true;
   let forceAutoSelectCurrent = false;
+  let silentAutoSolveCurrent = false;
+  let lastSilentAnswerMarkdown = "";
   let aboveOptDetected = null;
   let aboveOptSolvedKey = "";
   let aboveOptSyncTimer = null;
@@ -1175,10 +1177,17 @@
       createModal();
     }
 
+    const wasModalVisible = Boolean(activeModal && activeModal.style.display !== "none");
+    silentAutoSolveCurrent =
+      Boolean(meta && meta.silent) ||
+      (autoSelectEnabled && lastAllowAutoSelect && !meta?.isChatPrompt && !meta?.forceShowModal && !wasModalVisible);
+
     const optionActionBar = activeModal.querySelector("#gp-option-action-bar");
     if (optionActionBar) optionActionBar.style.display = "none";
 
-    activeModal.style.display = "flex";
+    if (!silentAutoSolveCurrent) {
+      activeModal.style.display = "flex";
+    }
 
     if (!activeModal.style.top || activeModal.style.top === "0px") {
       activeModal.style.top = "60px";
@@ -1253,8 +1262,12 @@
             `;
           }
           setTimeout(() => {
-            if (seqId === solveSequenceId && activeModal && activeModal.style.display !== "none") {
-              openModalAndSolve(cleanQ, lastImageBase64, lastImageDataUrl, autoRetryAttempt + 1);
+            if (seqId === solveSequenceId && (silentAutoSolveCurrent || (activeModal && activeModal.style.display !== "none"))) {
+              openModalAndSolve(cleanQ, lastImageBase64, lastImageDataUrl, autoRetryAttempt + 1, {
+                allowAutoSelect: lastAllowAutoSelect,
+                forceAutoSelect: forceAutoSelectCurrent,
+                silent: silentAutoSolveCurrent
+              });
             }
           }, retryDelay);
           return;
@@ -1897,7 +1910,11 @@
       return true;
     }
 
-    openModalAndSolve(detected.fullText, null, null, 0, { allowAutoSelect: true, forceAutoSelect: Boolean(forceAutoSelect) });
+    openModalAndSolve(detected.fullText, null, null, 0, {
+      allowAutoSelect: true,
+      forceAutoSelect: Boolean(forceAutoSelect),
+      silent: Boolean(autoSelectEnabled || forceAutoSelect)
+    });
     return true;
   }
 
@@ -1920,6 +1937,7 @@
     lastParsedOptionTarget = target;
 
     const aboveBtn = document.getElementById("gp-above-opt-btn");
+    let didAutoSelect = false;
     if (actionBar && selectBtn && target && (target.letter || target.text)) {
       const labelTxt = target.letter ? `(${target.letter})` : `"${target.text.slice(0, 18)}"`;
       selectBtn.classList.remove("is-selected", "not-found");
@@ -1930,6 +1948,8 @@
       if ((autoSelectEnabled && lastAllowAutoSelect) || forceAutoSelectCurrent) {
         const res = findAndSelectOptionOnPage(target, false);
         if (res.clicked) {
+          didAutoSelect = true;
+          lastSilentAnswerMarkdown = rawMarkdown;
           selectBtn.classList.add("is-selected");
           selectBtn.textContent = `✓ Selected ${labelTxt}`;
           if (aboveBtn) {
@@ -1953,6 +1973,12 @@
         aboveBtn.textContent = "⚡ GP Auto";
       }
     }
+
+    if (silentAutoSolveCurrent && didAutoSelect) {
+      activeModal.style.display = "none";
+    } else {
+      activeModal.style.display = "flex";
+    }
   }
 
   // 11. GP Modal Window Construction
@@ -1975,7 +2001,7 @@
         <div class="gp-qai-brand">
           <div class="gp-qai-logo"></div>
           <span>GP</span>
-          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.56</span>
+          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.57</span>
         </div>
 
         <div class="gp-qai-drag-handle" id="gp-drag-dots-handle" title="Drag to move in all directions">
@@ -2592,6 +2618,10 @@
     btn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
+      if (btn.classList.contains("is-selected") && aboveOptDetected?.fullText === aboveOptSolvedKey && activeModal && lastSilentAnswerMarkdown) {
+        activeModal.style.display = activeModal.style.display === "none" ? "flex" : "none";
+        return;
+      }
       btn.classList.remove("is-selected");
       btn.classList.add("is-solving");
       btn.textContent = "⏳ Solving...";
@@ -2761,7 +2791,7 @@
           syncKaterVisibility(true);
         }
         if (typeof sendResponse === "function") {
-          sendResponse({ ok: true, version: "2.8.56" });
+          sendResponse({ ok: true, version: "2.8.57" });
         }
         return false;
       };
