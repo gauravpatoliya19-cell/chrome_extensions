@@ -2147,7 +2147,7 @@
         <div class="gp-qai-brand">
           <div class="gp-qai-logo"></div>
           <span>GP</span>
-          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.65</span>
+          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.66</span>
         </div>
 
         <div class="gp-qai-drag-handle" id="gp-drag-dots-handle" title="Drag to move in all directions">
@@ -2780,6 +2780,41 @@
       }
     });
     document.body.appendChild(btn);
+
+    let aboveOptProximityTimer = null;
+    const onAboveMouseMove = (e) => {
+      if (!btn.isConnected) {
+        window.removeEventListener("mousemove", onAboveMouseMove);
+        return;
+      }
+      if (btn.style.display === "none") {
+        btn.classList.remove("is-near");
+        return;
+      }
+      const r = btn.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return;
+      const isNear =
+        e.clientX >= r.left - 32 &&
+        e.clientX <= r.right + 32 &&
+        e.clientY >= r.top - 22 &&
+        e.clientY <= r.bottom + 22;
+      if (isNear) {
+        if (aboveOptProximityTimer) {
+          clearTimeout(aboveOptProximityTimer);
+          aboveOptProximityTimer = null;
+        }
+        btn.classList.add("is-near");
+      } else if (btn.classList.contains("is-near")) {
+        if (!aboveOptProximityTimer) {
+          aboveOptProximityTimer = setTimeout(() => {
+            btn.classList.remove("is-near");
+            aboveOptProximityTimer = null;
+          }, 90);
+        }
+      }
+    };
+    window.addEventListener("mousemove", onAboveMouseMove, { passive: true, signal: gpSignal });
+    document.addEventListener("mouseleave", () => btn.classList.remove("is-near"), { passive: true, signal: gpSignal });
     return btn;
   }
 
@@ -2932,7 +2967,7 @@
           syncKaterVisibility(true);
         }
         if (typeof sendResponse === "function") {
-          sendResponse({ ok: true, version: "2.8.65" });
+          sendResponse({ ok: true, version: "2.8.66" });
         }
         return false;
       };

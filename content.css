@@ -1093,21 +1093,21 @@
   box-shadow: 0 4px 10px rgba(37, 99, 235, 0.35) !important;
 }
 
-/* Floating Auto-Solve Button Above Option A (Pure Frosted Blur Only) */
+/* Floating Auto-Solve Button Above Option A (Hidden Until Mouse Approaches, Pure Frosted Blur) */
 #gp-above-opt-btn {
   position: fixed !important;
   z-index: 2147483644 !important;
   display: none;
   visibility: visible !important;
-  opacity: 0.45 !important;
+  opacity: 0 !important;
   pointer-events: auto !important;
   align-items: center !important;
   justify-content: center !important;
   gap: 4px !important;
-  background: rgba(15, 23, 42, 0.2) !important;
+  background: rgba(15, 23, 42, 0.22) !important;
   backdrop-filter: blur(12px) !important;
   -webkit-backdrop-filter: blur(12px) !important;
-  color: rgba(255, 255, 255, 0.92) !important;
+  color: rgba(255, 255, 255, 0.94) !important;
   border: 1px solid rgba(255, 255, 255, 0.24) !important;
   border-radius: 14px !important;
   padding: 4px 10px !important;
@@ -1119,11 +1119,12 @@
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.24) !important;
   cursor: pointer !important;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1) !important;
-  transition: opacity 0.16s ease, transform 0.15s ease, box-shadow 0.15s ease, background 0.15s ease !important;
+  transition: opacity 0.14s ease, transform 0.14s ease, box-shadow 0.14s ease, background 0.14s ease !important;
   user-select: none !important;
 }
 
-#gp-above-opt-btn:hover {
+#gp-above-opt-btn:hover,
+#gp-above-opt-btn.is-near {
   opacity: 0.78 !important;
   background: rgba(15, 23, 42, 0.3) !important;
   transform: scale(1.03) !important;
@@ -1137,9 +1138,14 @@
 }
 
 #gp-above-opt-btn.is-selected {
-  opacity: 0.55 !important;
+  opacity: 0 !important;
   background: rgba(15, 23, 42, 0.24) !important;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1) !important;
+}
+
+#gp-above-opt-btn.is-selected:hover,
+#gp-above-opt-btn.is-selected.is-near {
+  opacity: 0.78 !important;
 }
 
 /* LaTeX Equation Formatting */
