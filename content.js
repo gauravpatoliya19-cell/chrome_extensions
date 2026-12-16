@@ -111,14 +111,20 @@
   function safeStorageSet(obj, callback) {
     if (!isExtensionValid()) return;
     try {
-      chrome.storage.local.set(obj, callback);
+      chrome.storage.local.set(obj, () => {
+        void chrome.runtime?.lastError;
+        if (callback) callback();
+      });
     } catch (e) {}
   }
 
   function safeStorageRemove(keys, callback) {
     if (!isExtensionValid()) return;
     try {
-      chrome.storage.local.remove(keys, callback);
+      chrome.storage.local.remove(keys, () => {
+        void chrome.runtime?.lastError;
+        if (callback) callback();
+      });
     } catch (e) {}
   }
 
@@ -2071,7 +2077,7 @@
         <div class="gp-qai-brand">
           <div class="gp-qai-logo"></div>
           <span>GP</span>
-          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.61</span>
+          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.62</span>
         </div>
 
         <div class="gp-qai-drag-handle" id="gp-drag-dots-handle" title="Drag to move in all directions">
@@ -2358,7 +2364,9 @@
       autoSelectEnabled = !autoSelectEnabled;
       syncInlineAutoSelectButton();
       try {
-        chrome.storage.sync.set({ gp_auto_select_option: autoSelectEnabled });
+        chrome.storage.sync.set({ gp_auto_select_option: autoSelectEnabled }, () => {
+          void chrome.runtime?.lastError;
+        });
       } catch (e) {}
       safeStorageSet({ gp_auto_select_option: autoSelectEnabled });
       if (autoSelectEnabled && lastParsedOptionTarget) {
@@ -2854,7 +2862,7 @@
           syncKaterVisibility(true);
         }
         if (typeof sendResponse === "function") {
-          sendResponse({ ok: true, version: "2.8.61" });
+          sendResponse({ ok: true, version: "2.8.62" });
         }
         return false;
       };

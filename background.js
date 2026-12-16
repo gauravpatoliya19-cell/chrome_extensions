@@ -1,7 +1,7 @@
 // Background Service Worker - GP AI Exam Solver (v2.8.49)
 // Default Vercel AI Backend + Multi-Provider Auto-API Fallback
 
-const GP_SCRIPT_VERSION = "2.8.61";
+const GP_SCRIPT_VERSION = "2.8.62";
 const DEFAULT_GP_BACKEND_URL = "https://chromeextensions-seven.vercel.app/api/solve";
 
 function isInjectableUrl(url) {
@@ -64,7 +64,7 @@ async function injectAllOpenTabs() {
   try {
     const tabs = await chrome.tabs.query({});
     for (const tab of tabs) {
-      if (tab.id && isInjectableUrl(tab.url)) {
+      if (tab.id && !tab.discarded && isInjectableUrl(tab.url)) {
         await injectContentIntoTab(tab.id);
       }
     }
@@ -76,59 +76,81 @@ async function broadcastToAllTabs(message) {
     const tabs = await chrome.tabs.query({});
     await Promise.all(
       tabs
-        .filter((t) => t.id && isInjectableUrl(t.url))
+        .filter((t) => t.id && !t.discarded && isInjectableUrl(t.url))
         .map((t) => sendMessageToTabSafe(t.id, message, t.url))
     );
   } catch (e) {}
 }
 
-function setupContextMenus() {
-  chrome.storage.local.get(["kater_always_hide"], (data) => {
-    const alwaysHide = Boolean(data.kater_always_hide);
-    chrome.contextMenus.removeAll(() => {
-      chrome.contextMenus.create({
-        id: "gp-solve-selection",
-        title: "✂️ Solve with GP [Q]",
-        contexts: ["selection"]
-      });
-
-      chrome.contextMenus.create({
-        id: "gp-kater-menu",
-        title: "✂️ GP Kater",
-        contexts: ["all"]
-      });
-
-      chrome.contextMenus.create({
-        id: "gp-kater-crop",
-        parentId: "gp-kater-menu",
-        title: "✂️ Cut & Solve Question [Q]",
-        contexts: ["all"]
-      });
-
-      chrome.contextMenus.create({
-        id: "gp-kater-always-hide",
-        parentId: "gp-kater-menu",
-        type: "checkbox",
-        checked: alwaysHide,
-        title: "🙈 Always Hide Kater",
-        contexts: ["all"]
-      });
-
-      chrome.contextMenus.create({
-        id: "gp-kater-show",
-        parentId: "gp-kater-menu",
-        title: "👁️ Show / Restore Kater Now",
-        contexts: ["all"]
-      });
-
-      chrome.contextMenus.create({
-        id: "gp-kater-chat",
-        parentId: "gp-kater-menu",
-        title: "💬 Open GP AI Chat [Ctrl+K]",
-        contexts: ["all"]
-      });
+let contextMenuSetupInProgress = false;
+function safeCreateContextMenu(props) {
+  try {
+    chrome.contextMenus.create(props, () => {
+      void chrome.runtime.lastError;
     });
-  });
+  } catch (e) {}
+}
+
+function setupContextMenus() {
+  if (contextMenuSetupInProgress) return;
+  contextMenuSetupInProgress = true;
+  try {
+    chrome.storage.local.get(["kater_always_hide"], (data) => {
+      void chrome.runtime.lastError;
+      const alwaysHide = Boolean(data?.kater_always_hide);
+      try {
+        chrome.contextMenus.removeAll(() => {
+          void chrome.runtime.lastError;
+          contextMenuSetupInProgress = false;
+          safeCreateContextMenu({
+            id: "gp-solve-selection",
+            title: "✂️ Solve with GP [Q]",
+            contexts: ["selection"]
+          });
+
+          safeCreateContextMenu({
+            id: "gp-kater-menu",
+            title: "✂️ GP Kater",
+            contexts: ["all"]
+          });
+
+          safeCreateContextMenu({
+            id: "gp-kater-crop",
+            parentId: "gp-kater-menu",
+            title: "✂️ Cut & Solve Question [Q]",
+            contexts: ["all"]
+          });
+
+          safeCreateContextMenu({
+            id: "gp-kater-always-hide",
+            parentId: "gp-kater-menu",
+            type: "checkbox",
+            checked: alwaysHide,
+            title: "🙈 Always Hide Kater",
+            contexts: ["all"]
+          });
+
+          safeCreateContextMenu({
+            id: "gp-kater-show",
+            parentId: "gp-kater-menu",
+            title: "👁️ Show / Restore Kater Now",
+            contexts: ["all"]
+          });
+
+          safeCreateContextMenu({
+            id: "gp-kater-chat",
+            parentId: "gp-kater-menu",
+            title: "💬 Open GP AI Chat [Ctrl+K]",
+            contexts: ["all"]
+          });
+        });
+      } catch (e) {
+        contextMenuSetupInProgress = false;
+      }
+    });
+  } catch (e) {
+    contextMenuSetupInProgress = false;
+  }
 }
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -143,24 +165,30 @@ chrome.runtime.onStartup.addListener(() => {
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName === "local" && changes.kater_always_hide) {
     try {
-      chrome.contextMenus.update("gp-kater-always-hide", {
-        checked: Boolean(changes.kater_always_hide.newValue)
-      });
+      chrome.contextMenus.update(
+        "gp-kater-always-hide",
+        { checked: Boolean(changes.kater_always_hide.newValue) },
+        () => {
+          void chrome.runtime.lastError;
+        }
+      );
     } catch (e) {}
   }
 });
 
 async function openPopupFallback(mode, question = "") {
-  if (question) {
-    await chrome.storage.local.set({ gp_pending_question: question });
-  }
-  const suffix = mode ? `?mode=${encodeURIComponent(mode)}` : "";
-  await chrome.windows.create({
-    url: chrome.runtime.getURL(`popup.html${suffix}`),
-    type: "popup",
-    width: 380,
-    height: 540
-  });
+  try {
+    if (question) {
+      await chrome.storage.local.set({ gp_pending_question: question });
+    }
+    const suffix = mode ? `?mode=${encodeURIComponent(mode)}` : "";
+    await chrome.windows.create({
+      url: chrome.runtime.getURL(`popup.html${suffix}`),
+      type: "popup",
+      width: 380,
+      height: 540
+    });
+  } catch (e) {}
 }
 
 async function triggerTabOrFallback(tabId, message, tabUrl = "") {
@@ -227,12 +255,11 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 if (chrome.commands?.onCommand) {
   chrome.commands.onCommand.addListener((command) => {
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      if (tabs && tabs[0]?.id) {
-        if (command === "take_screenshot_solve") {
-          triggerTabOrFallback(tabs[0].id, { action: "TRIGGER_GP_CROP" }, tabs[0].url);
-        } else if (command === "open_gp_chat") {
-          triggerTabOrFallback(tabs[0].id, { action: "TRIGGER_GP_CHAT" }, tabs[0].url);
-        }
+      if (chrome.runtime.lastError || !tabs?.[0]?.id) return;
+      if (command === "take_screenshot_solve") {
+        triggerTabOrFallback(tabs[0].id, { action: "TRIGGER_GP_CROP" }, tabs[0].url).catch(() => {});
+      } else if (command === "open_gp_chat") {
+        triggerTabOrFallback(tabs[0].id, { action: "TRIGGER_GP_CHAT" }, tabs[0].url).catch(() => {});
       }
     });
   });
