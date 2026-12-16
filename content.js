@@ -658,11 +658,19 @@
   let aboveOptSyncTimer = null;
   let lastParsedOptionTarget = null;
 
-  // 4. Keyboard Shortcuts: Ctrl+E (Crop), Ctrl+K (Chat), Q (Cut/Solve), Esc (Close)
-  document.addEventListener("keydown", (e) => {
+  // 4. Keyboard Shortcuts: G (Cut/Crop), Ctrl+E (Crop), Ctrl+K (Chat), Q (Solve), Esc (Close)
+  window.addEventListener("keydown", (e) => {
+    const isTopFrame = (() => {
+      try { return window.self === window.top; } catch (err) { return false; }
+    })();
+
     // Ctrl+E / Cmd+E: Take Screenshot Crop
     if ((e.ctrlKey || e.metaKey) && (e.key === "e" || e.key === "E")) {
       e.preventDefault();
+      if (!isTopFrame) {
+        safeSendMessage({ action: "TRIGGER_TOP_CROP" });
+        return;
+      }
       if (activeModal) activeModal.style.display = "none";
       startScreenCropTool();
       return;
@@ -682,6 +690,10 @@
 
     if ((e.key === "g" || e.key === "G") && !e.ctrlKey && !e.metaKey) {
       e.preventDefault();
+      if (!isTopFrame) {
+        safeSendMessage({ action: "TRIGGER_TOP_CROP" });
+        return;
+      }
       if (isCropping) {
         cancelCropTool();
       } else {
@@ -735,7 +747,7 @@
       if (isCropping) cancelCropTool();
       document.getElementById("gp-disable-dialog-overlay")?.remove();
     }
-  }, { signal: gpSignal });
+  }, { capture: true, signal: gpSignal });
 
   // 5. Floating Action Button on Selection
   function removeFloatingBtn() {
@@ -813,6 +825,12 @@
   // 6. Bulletproof Screen Cut / Crop Tool
   let cropWinCleanup = null;
   function startScreenCropTool() {
+    try {
+      if (window.self !== window.top) {
+        safeSendMessage({ action: "TRIGGER_TOP_CROP" });
+        return;
+      }
+    } catch (e) {}
     if (isCropping && document.getElementById("gp-crop-overlay")) return;
     isCropping = true;
     document.getElementById("gp-crop-overlay")?.remove();
@@ -2196,7 +2214,7 @@
         <div class="gp-qai-brand">
           <div class="gp-qai-logo"></div>
           <span>GP</span>
-          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.71</span>
+          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.72</span>
         </div>
 
         <div class="gp-qai-drag-handle" id="gp-drag-dots-handle" title="Drag to move in all directions">
@@ -2973,6 +2991,12 @@
   if (isExtensionValid() && chrome.runtime?.onMessage) {
     try {
       const messageListener = (message, _sender, sendResponse) => {
+        const isTopFrame = (() => {
+          try { return window.self === window.top; } catch (err) { return false; }
+        })();
+        if (!isTopFrame && typeof message?.action === "string" && message.action.startsWith("TRIGGER_")) {
+          return false;
+        }
         if (message.action === "TRIGGER_GP_SOLVE" && message.question) {
           let selScope = null;
           try {
@@ -3010,7 +3034,7 @@
           syncKaterVisibility(true);
         }
         if (typeof sendResponse === "function") {
-          sendResponse({ ok: true, version: "2.8.71" });
+          sendResponse({ ok: true, version: "2.8.72" });
         }
         return false;
       };

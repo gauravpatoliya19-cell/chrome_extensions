@@ -1,7 +1,7 @@
 // Background Service Worker - GP AI Exam Solver (v2.8.49)
 // Default Vercel AI Backend + Multi-Provider Auto-API Fallback
 
-const GP_SCRIPT_VERSION = "2.8.71";
+const GP_SCRIPT_VERSION = "2.8.72";
 const DEFAULT_GP_BACKEND_URL = "https://chromeextensions-seven.vercel.app/api/solve";
 
 function isInjectableUrl(url) {
@@ -41,8 +41,12 @@ async function injectContentIntoTab(tabId) {
 
 async function sendMessageToTabSafe(tabId, message, tabUrl = "") {
   if (!tabId) return false;
+  const isUiTrigger = typeof message?.action === "string" && message.action.startsWith("TRIGGER_");
+  const msgOpts = isUiTrigger ? { frameId: 0 } : undefined;
   try {
-    const res = await chrome.tabs.sendMessage(tabId, message);
+    const res = await (msgOpts
+      ? chrome.tabs.sendMessage(tabId, message, msgOpts)
+      : chrome.tabs.sendMessage(tabId, message));
     if (res && res.version === GP_SCRIPT_VERSION) {
       return true;
     }
@@ -53,7 +57,9 @@ async function sendMessageToTabSafe(tabId, message, tabUrl = "") {
   const injected = await injectContentIntoTab(tabId);
   if (!injected) return false;
   try {
-    const retryRes = await chrome.tabs.sendMessage(tabId, message);
+    const retryRes = await (msgOpts
+      ? chrome.tabs.sendMessage(tabId, message, msgOpts)
+      : chrome.tabs.sendMessage(tabId, message));
     return Boolean(retryRes?.ok || retryRes?.version === GP_SCRIPT_VERSION);
   } catch (err) {
     return false;
@@ -117,7 +123,7 @@ function setupContextMenus() {
           safeCreateContextMenu({
             id: "gp-kater-crop",
             parentId: "gp-kater-menu",
-            title: "✂️ Cut & Solve Question [Q]",
+            title: "✂️ Cut & Solve Question [G]",
             contexts: ["all"]
           });
 
@@ -304,6 +310,24 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     broadcastToAllTabs({ action: request.subAction || "SYNC_KATER_VISIBILITY" })
       .then(() => sendResponse({ success: true }))
       .catch((err) => sendResponse({ success: false, error: err.message }));
+    return true;
+  }
+
+  if (request.action === "TRIGGER_TOP_CROP") {
+    const targetTabId = sender?.tab?.id;
+    if (targetTabId) {
+      sendMessageToTabSafe(targetTabId, { action: "TRIGGER_GP_FORCE_CROP" }, sender.tab.url || "")
+        .then((ok) => sendResponse({ success: ok }))
+        .catch(() => sendResponse({ success: false }));
+      return true;
+    }
+    getActiveNormalTab()
+      .then((activeTab) => {
+        if (!activeTab?.id) return sendResponse({ success: false });
+        return sendMessageToTabSafe(activeTab.id, { action: "TRIGGER_GP_FORCE_CROP" }, activeTab.url)
+          .then((ok) => sendResponse({ success: ok }));
+      })
+      .catch(() => sendResponse({ success: false }));
     return true;
   }
 
