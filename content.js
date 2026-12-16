@@ -209,6 +209,11 @@
 
   // 2. Floating Scissors Button with Close Badge on Hover
   async function createKaterButton(pulseOnShow = false) {
+    try {
+      if (window.self !== window.top) return;
+    } catch (e) {
+      return;
+    }
     document.getElementById("gp-floating-dock")?.remove();
     document.getElementById("gp-dock-open")?.remove();
 
@@ -425,6 +430,11 @@
 
   // 2B. Renew / Restore Kater Button Dock (GP Style)
   function createRestoreButton() {
+    try {
+      if (window.self !== window.top) return;
+    } catch (e) {
+      return;
+    }
     if (document.getElementById("gp-restore-dock")) return;
     document.getElementById("gp-kater-btn")?.remove();
 
@@ -1393,6 +1403,18 @@
           if (rest) return { letter: bm[1].toUpperCase(), text: rest };
         }
       }
+      // CSS ::before pseudo-element badge check (common in custom CSS / CBT portals)
+      if (typeof window.getComputedStyle === "function") {
+        const targets = [el, el?.children?.[0], el?.children?.[1]].filter(Boolean);
+        for (const tNode of targets) {
+          const ps = window.getComputedStyle(tNode, "::before")?.content || "";
+          const cleanedPs = ps.replace(/^["']|["']$/g, "").trim();
+          const pm = cleanedPs.match(/^[\(\[]?\s*([A-Ea-e1-5])\s*[\)\]\.:]?$/);
+          if (pm && cleanedPs.length <= 4) {
+            return { letter: pm[1].toUpperCase(), text: cleanText };
+          }
+        }
+      }
     } catch (e) {}
     return { letter: "", text: cleanText };
   }
@@ -1671,9 +1693,8 @@
         const role = (el.getAttribute && el.getAttribute("role")) || "";
         const cls = typeof el.className === "string" ? el.className : "";
         const idStr = typeof el.id === "string" ? el.id : "";
-        if (/(?:question|stem|prompt|header|title|heading|mark|score|timer|nav|palette|sidebar|submit|review|btn-next|btn-prev)/i.test(`${cls} ${idStr}`) && !/option|choice|ans|opt/i.test(cls)) {
-          continue;
-        }
+        const badgeParsed = extractOptionBadgeAndText(el, text);
+        const hasBadge = Boolean(badgeParsed.letter);
         const isSemantic =
           isInput ||
           el.tagName === "LABEL" ||
@@ -1681,14 +1702,23 @@
           role === "radio" ||
           role === "checkbox" ||
           role === "option" ||
-          /option|choice|answer/i.test(cls) ||
+          /option|choice|answer|opt/i.test(cls) ||
           el.hasAttribute("tabindex");
-        const isPointerCard =
-          style.cursor === "pointer" && adj.width >= 140 && adj.height >= 26 && adj.height <= 145;
 
-        const badgeParsed = extractOptionBadgeAndText(el, text);
-        const hasBadge = Boolean(badgeParsed.letter);
-        if (!hasBadge && !isSemantic && !isPointerCard) continue;
+        if (!hasBadge && !isInput && role !== "radio") {
+          if (/(?:question|stem|prompt|header|title|heading|mark|score|timer|nav|palette|sidebar|submit|review|btn-next|btn-prev)/i.test(`${cls} ${idStr}`) && !/option|choice|ans|opt/i.test(cls)) {
+            continue;
+          }
+        }
+        const inNavOrSidebar = Boolean(
+          el.closest("nav, header, footer, aside, [class*='sidebar' i], [class*='palette' i], [class*='legend' i], [class*='menu' i]")
+        );
+        const isPointerCard =
+          !inNavOrSidebar && style.cursor === "pointer" && adj.width >= 140 && adj.height >= 26 && adj.height <= 145;
+        const isUniformCandidate =
+          !inNavOrSidebar && !hasBadge && !isSemantic && !isPointerCard && adj.width >= 160 && adj.height >= 28 && adj.height <= 135 && text.length <= 160;
+
+        if (!hasBadge && !isSemantic && !isPointerCard && !isUniformCandidate) continue;
         if (hasBadge && !isSemantic && !isPointerCard) {
           // Reject plain prose lines (e.g. "A third tap...") unless interactive/compact option
           if (/^[a-e]$/i.test(badgeParsed.letter) && badgeParsed.text.split(/\s+/).length > 10) continue;
@@ -1706,6 +1736,7 @@
           text: optText,
           isSemantic,
           isPointerCard,
+          isUniformCandidate,
           priority: (hasBadge ? 4 : 0) + (isSemantic ? 3 : (isPointerCard ? 2 : 1))
         });
       }
@@ -1741,6 +1772,7 @@
     // Order top-to-bottom, left-to-right and build best contiguous MCQ cluster (2..5 items)
     uniqueOpts.sort((a, b) => (Math.abs(a.rect.top - b.rect.top) > 14 ? a.rect.top - b.rect.top : a.rect.left - b.rect.left));
     let bestCluster = [];
+    let bestClusterScore = 0;
     for (let i = 0; i < uniqueOpts.length; i++) {
       const cluster = [uniqueOpts[i]];
       for (let j = i + 1; j < uniqueOpts.length && cluster.length < 5; j++) {
@@ -1764,8 +1796,17 @@
           effectiveCluster.length >= 3 &&
           effectiveCluster.every((c) => c.isPointerCard) &&
           effectiveCluster.every((c) => Math.abs(c.rect.width - effectiveCluster[0].rect.width) <= 45);
-        if ((hasSeqLetters || allSemantic || uniformPointerCards) && effectiveCluster.length >= 2 && effectiveCluster.length > bestCluster.length) {
-          bestCluster = effectiveCluster;
+        const uniformSiblingBoxes =
+          effectiveCluster.length >= 3 &&
+          effectiveCluster.length <= 5 &&
+          effectiveCluster.every((c) => c.el.parentElement && c.el.parentElement === effectiveCluster[0].el.parentElement) &&
+          effectiveCluster.every((c) => Math.abs(c.rect.width - effectiveCluster[0].rect.width) <= 25 && Math.abs(c.rect.height - effectiveCluster[0].rect.height) <= 30 && Math.abs(c.rect.left - effectiveCluster[0].rect.left) <= 25);
+        if ((hasSeqLetters || allSemantic || uniformPointerCards || uniformSiblingBoxes) && effectiveCluster.length >= 2) {
+          const cScore = (hasSeqLetters ? 100 : allSemantic ? 60 : uniformPointerCards ? 40 : 20) + effectiveCluster.length;
+          if (cScore > bestClusterScore) {
+            bestClusterScore = cScore;
+            bestCluster = effectiveCluster;
+          }
         }
       }
     }
@@ -2017,7 +2058,7 @@
         <div class="gp-qai-brand">
           <div class="gp-qai-logo"></div>
           <span>GP</span>
-          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.59</span>
+          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.60</span>
         </div>
 
         <div class="gp-qai-drag-handle" id="gp-drag-dots-handle" title="Drag to move in all directions">
@@ -2653,50 +2694,40 @@
 
   function syncAboveOptionButton() {
     if (!isExtensionValid() || !document.body) return;
-    safeStorageGet(
-      ["disabled_globally", "disabled_host_" + location.hostname, "disabled_page_" + location.pathname],
-      (data) => {
-        const isDisabledPage =
-          Boolean(data.disabled_globally) ||
-          Boolean(data["disabled_host_" + location.hostname]) ||
-          Boolean(data["disabled_page_" + location.pathname]);
-        const existingBtn = document.getElementById("gp-above-opt-btn");
-
-        const hasVisibleFormBtn = Array.from(document.querySelectorAll(".gp-form-btn")).some(
-          (b) => b.offsetWidth > 0 && b.offsetHeight > 0
-        );
-        if (isDisabledPage || hasVisibleFormBtn) {
-          if (existingBtn) existingBtn.style.setProperty("display", "none", "important");
-          return;
-        }
-
-        const detected = extractVisiblePageQuestion();
-        aboveOptDetected = detected;
-        if (!detected || !detected.firstOptionRect) {
-          if (existingBtn) existingBtn.style.setProperty("display", "none", "important");
-          return;
-        }
-
-        const btn = ensureAboveOptionButton();
-        if (!btn.classList.contains("is-solving")) {
-          if (detected.fullText !== aboveOptSolvedKey) {
-            btn.classList.remove("is-selected");
-            btn.textContent = "⚡ GP Auto";
-          }
-        }
-
-        const optRect = detected.firstOptionRect;
-        const btnW = 112;
-        const topPx = Math.max(8, Math.round(optRect.top - 32));
-        const leftPx = Math.min(
-          Math.max(8, (window.innerWidth || 1280) - btnW - 12),
-          Math.max(8, Math.round(optRect.right - btnW))
-        );
-        btn.style.top = `${topPx}px`;
-        btn.style.left = `${leftPx}px`;
-        btn.style.setProperty("display", "inline-flex", "important");
-      }
+    const existingBtn = document.getElementById("gp-above-opt-btn");
+    const hasVisibleFormBtn = Array.from(document.querySelectorAll(".gp-form-btn")).some(
+      (b) => b.offsetWidth > 0 && b.offsetHeight > 0
     );
+    if (hasVisibleFormBtn) {
+      if (existingBtn) existingBtn.style.setProperty("display", "none", "important");
+      return;
+    }
+
+    const detected = extractVisiblePageQuestion();
+    aboveOptDetected = detected;
+    if (!detected || !detected.firstOptionRect) {
+      if (existingBtn) existingBtn.style.setProperty("display", "none", "important");
+      return;
+    }
+
+    const btn = ensureAboveOptionButton();
+    if (!btn.classList.contains("is-solving")) {
+      if (detected.fullText !== aboveOptSolvedKey) {
+        btn.classList.remove("is-selected");
+        btn.textContent = "⚡ GP Auto";
+      }
+    }
+
+    const optRect = detected.firstOptionRect;
+    const btnW = 112;
+    const topPx = Math.max(8, Math.round(optRect.top - 32));
+    const leftPx = Math.min(
+      Math.max(8, (window.innerWidth || 1280) - btnW - 12),
+      Math.max(8, Math.round(optRect.right - btnW))
+    );
+    btn.style.top = `${topPx}px`;
+    btn.style.left = `${leftPx}px`;
+    btn.style.setProperty("display", "inline-flex", "important");
   }
 
   function scheduleAboveOptionSync() {
@@ -2810,7 +2841,7 @@
           syncKaterVisibility(true);
         }
         if (typeof sendResponse === "function") {
-          sendResponse({ ok: true, version: "2.8.59" });
+          sendResponse({ ok: true, version: "2.8.60" });
         }
         return false;
       };
