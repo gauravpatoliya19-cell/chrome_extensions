@@ -2147,7 +2147,7 @@
         <div class="gp-qai-brand">
           <div class="gp-qai-logo"></div>
           <span>GP</span>
-          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.66</span>
+          <span style="font-size:10px;color:#64748b;font-weight:600;margin-left:2px;">v2.8.67</span>
         </div>
 
         <div class="gp-qai-drag-handle" id="gp-drag-dots-handle" title="Drag to move in all directions">
@@ -2794,10 +2794,10 @@
       const r = btn.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) return;
       const isNear =
-        e.clientX >= r.left - 32 &&
-        e.clientX <= r.right + 32 &&
-        e.clientY >= r.top - 22 &&
-        e.clientY <= r.bottom + 22;
+        e.clientX >= r.left - 16 &&
+        e.clientX <= r.right + 16 &&
+        e.clientY >= r.top - 12 &&
+        e.clientY <= r.bottom + 12;
       if (isNear) {
         if (aboveOptProximityTimer) {
           clearTimeout(aboveOptProximityTimer);
@@ -2809,7 +2809,7 @@
           aboveOptProximityTimer = setTimeout(() => {
             btn.classList.remove("is-near");
             aboveOptProximityTimer = null;
-          }, 90);
+          }, 30);
         }
       }
     };
@@ -2967,7 +2967,7 @@
           syncKaterVisibility(true);
         }
         if (typeof sendResponse === "function") {
-          sendResponse({ ok: true, version: "2.8.66" });
+          sendResponse({ ok: true, version: "2.8.67" });
         }
         return false;
       };
