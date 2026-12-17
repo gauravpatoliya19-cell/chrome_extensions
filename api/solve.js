@@ -92,6 +92,89 @@ async function callOpenAICompat(url, model, messages, maxTokens = 900, apiKey = 
   }
 }
 
+function pickOrderedKeys(keys) {
+  if (!Array.isArray(keys) || keys.length <= 1) return keys || [];
+  const start = rrIdx++ % keys.length;
+  return keys.map((_, idx) => keys[(start + idx) % keys.length]);
+}
+
+async function callOpenAI(keys, messages, isExplain, keyErrors = null) {
+  const models = ["gpt-4o-mini", "gpt-4.1-mini"];
+  const maxTokens = isExplain ? 1400 : 900;
+  for (const key of pickOrderedKeys(keys)) {
+    for (const model of models) {
+      const ans = await callOpenAICompat(
+        "https://api.openai.com/v1/chat/completions",
+        model,
+        messages,
+        maxTokens,
+        key,
+        {},
+        15000,
+        keyErrors
+      );
+      if (ans) return { answer: ans, provider: `openai:${model}` };
+    }
+  }
+  return null;
+}
+
+async function callClaude(keys, systemText, promptText, imageBase64, isExplain, keyErrors = null) {
+  const models = ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-3-5-haiku-latest"];
+  const contentParts = [];
+  if (imageBase64 && imageBase64.length > 50) {
+    const mimeMatch = imageBase64.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
+    const mediaType = mimeMatch ? mimeMatch[1] : "image/jpeg";
+    const rawB64 = imageBase64.includes(",") ? imageBase64.split(",")[1] : imageBase64;
+    contentParts.push({
+      type: "image",
+      source: { type: "base64", media_type: mediaType, data: rawB64 }
+    });
+  }
+  contentParts.push({ type: "text", text: promptText });
+
+  for (const key of pickOrderedKeys(keys)) {
+    for (const model of models) {
+      try {
+        const res = await fetchWithTimeout(
+          "https://api.anthropic.com/v1/messages",
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-api-key": key,
+              "anthropic-version": "2023-06-01"
+            },
+            body: JSON.stringify({
+              model,
+              max_tokens: isExplain ? 1400 : 900,
+              temperature: 0.1,
+              ...(systemText ? { system: systemText } : {}),
+              messages: [{ role: "user", content: contentParts }]
+            })
+          },
+          18000
+        );
+        if (!res.ok) {
+          if (keyErrors) keyErrors.push(`${model.slice(0, 12)}:${res.status}`);
+          continue;
+        }
+        const data = await res.json();
+        const text = (data?.content || [])
+          .filter((b) => b?.type === "text" && b.text)
+          .map((b) => b.text)
+          .join("\n")
+          .trim();
+        if (text && text.length > 1) return { answer: text, provider: `claude:${model}` };
+      } catch (err) {
+        if (keyErrors) keyErrors.push(`${model.slice(0, 12)}:err`);
+        console.error(`[gp-ai-backend] Claude ${model} error:`, err?.message || err);
+      }
+    }
+  }
+  return null;
+}
+
 async function callGemini(apiKey, promptText, imageBase64, isExplain) {
   const parts = [{ text: promptText }];
   if (imageBase64 && imageBase64.length > 50) {
@@ -192,29 +275,26 @@ export async function POST(request) {
     ? `Analyze carefully in the question's original language and verify ALL options word-for-word before choosing.\nWrite "Fact:" with ONE brief sentence verifying the answer, then "Answer: **(Letter) Exact Option Text**" verbatim.\n\n${cleanQ}`
     : `${cleanQ}\n\nState the **Direct Answer** in bold first, followed by a concise ${isExplain ? "step-by-step " : ""}explanation. Do NOT output (A)/(B)/(C)/(D) option letters if none exist in the input.`;
 
-  const groqKeys = parseKeys(process.env.GROQ_API_KEYS || process.env.GROQ_API_KEY);
+  const openaiKeys = parseKeys(process.env.OPENAI_API_KEYS || process.env.OPENAI_API_KEY);
+  const claudeKeys = parseKeys(
+    process.env.ANTHROPIC_API_KEYS ||
+      process.env.ANTHROPIC_API_KEY ||
+      process.env.CLAUDE_API_KEYS ||
+      process.env.CLAUDE_API_KEY
+  );
   const geminiKeys = parseKeys(process.env.GEMINI_API_KEYS || process.env.GEMINI_API_KEY);
-  const openrouterKeys = parseKeys(process.env.OPENROUTER_API_KEY);
-  const kiloKeys = parseKeys(process.env.KILO_API_KEY);
+  const groqKeys = parseKeys(process.env.GROQ_API_KEYS || process.env.GROQ_API_KEY);
+  const openrouterKeys = parseKeys(process.env.OPENROUTER_API_KEYS || process.env.OPENROUTER_API_KEY);
+  const kiloKeys = parseKeys(process.env.KILO_API_KEYS || process.env.KILO_API_KEY);
   const keyErrors = [];
 
-  // 1. Server-Managed Keys (Priority: 1. Gemini API -> 2. Groq API -> 3. OpenRouter/Kilo)
-  const gStart = geminiKeys.length > 1 ? (rrIdx++ % geminiKeys.length) : 0;
-  const orderedGeminiKeys = geminiKeys.map((_, idx) => geminiKeys[(gStart + idx) % geminiKeys.length]);
+  // Server-Managed Keys Priority: 1. OpenAI -> 2. Claude -> 3. Gemini -> 4. Groq -> 5. Other (OpenRouter / Kilo)
+  const orderedGeminiKeys = pickOrderedKeys(geminiKeys);
 
   if (needVisionFirst) {
     const visionInstruction = `Read everything in this image accurately in its original language.
 - ONLY if actual multiple-choice options (A, B, C, D or 1, 2, 3, 4) visibly exist in the image, write "Fact:" (1 concise sentence) then "Answer: **(Letter) Exact Option Text**".
 - If there are NO A/B/C/D MCQ options in the image (e.g. a chat message, job/internship post, notice, article, or open question), do NOT invent or mention any (A)/(B)/(C)/(D) option letters — simply give the **Direct Answer** or clear summary in bold first.`;
-    for (const key of orderedGeminiKeys) {
-      const gRes = await callGemini(
-        key,
-        visionInstruction,
-        imageBase64,
-        isExplain
-      );
-      if (gRes) return Response.json({ success: true, ...gRes }, { status: 200, headers: CORS_HEADERS });
-    }
     const dataUrl = imageBase64.startsWith("data:") ? imageBase64 : `data:image/jpeg;base64,${imageBase64}`;
     const visMessages = [
       {
@@ -225,7 +305,24 @@ export async function POST(request) {
         ]
       }
     ];
-    for (const key of groqKeys) {
+
+    // 1. OpenAI Vision
+    if (openaiKeys.length > 0) {
+      const oRes = await callOpenAI(openaiKeys, visMessages, isExplain, keyErrors);
+      if (oRes) return Response.json({ success: true, ...oRes }, { status: 200, headers: CORS_HEADERS });
+    }
+    // 2. Claude Vision
+    if (claudeKeys.length > 0) {
+      const cRes = await callClaude(claudeKeys, "", visionInstruction, imageBase64, isExplain, keyErrors);
+      if (cRes) return Response.json({ success: true, ...cRes }, { status: 200, headers: CORS_HEADERS });
+    }
+    // 3. Gemini Vision
+    for (const key of orderedGeminiKeys) {
+      const gRes = await callGemini(key, visionInstruction, imageBase64, isExplain);
+      if (gRes) return Response.json({ success: true, ...gRes }, { status: 200, headers: CORS_HEADERS });
+    }
+    // 4. Groq Vision
+    for (const key of pickOrderedKeys(groqKeys)) {
       const visModels = await pickGroqChatModel(key, true);
       for (const gm of visModels) {
         const ans = await callOpenAICompat(
@@ -241,17 +338,38 @@ export async function POST(request) {
         if (ans) return Response.json({ success: true, answer: ans, provider: `groq-vis:${gm}` }, { status: 200, headers: CORS_HEADERS });
       }
     }
+    // 5. Other Keys (OpenRouter / Kilo Vision)
+    for (const key of pickOrderedKeys(openrouterKeys)) {
+      const ans = await callOpenAICompat("https://openrouter.ai/api/v1/chat/completions", "openrouter/free", visMessages, 900, key);
+      if (ans) return Response.json({ success: true, answer: ans, provider: "openrouter-vis:free" }, { status: 200, headers: CORS_HEADERS });
+    }
+    for (const key of pickOrderedKeys(kiloKeys)) {
+      const ans = await callOpenAICompat("https://ai-gateway.kilo.ai/api/v1/chat/completions", "nvidia/nemotron-3.5-super-vl:free", visMessages, 900, key, { reasoning: { enabled: false } });
+      if (ans) return Response.json({ success: true, answer: ans, provider: "kilo-vis:key" }, { status: 200, headers: CORS_HEADERS });
+    }
   } else {
+    const textMessages = [
+      { role: "system", content: systemContent },
+      { role: "user", content: textPrompt }
+    ];
+    // 1. OpenAI Text
+    if (openaiKeys.length > 0) {
+      const oRes = await callOpenAI(openaiKeys, textMessages, isExplain, keyErrors);
+      if (oRes) return Response.json({ success: true, ...oRes }, { status: 200, headers: CORS_HEADERS });
+    }
+    // 2. Claude Text
+    if (claudeKeys.length > 0) {
+      const cRes = await callClaude(claudeKeys, systemContent, textPrompt, null, isExplain, keyErrors);
+      if (cRes) return Response.json({ success: true, ...cRes }, { status: 200, headers: CORS_HEADERS });
+    }
+    // 3. Gemini Text
     const geminiTextPrompt = `${systemContent}\n\n${textPrompt}`;
     for (const key of orderedGeminiKeys) {
       const gRes = await callGemini(key, geminiTextPrompt, null, isExplain);
       if (gRes) return Response.json({ success: true, ...gRes }, { status: 200, headers: CORS_HEADERS });
     }
-    const textMessages = [
-      { role: "system", content: systemContent },
-      { role: "user", content: textPrompt }
-    ];
-    for (const key of groqKeys) {
+    // 4. Groq Text
+    for (const key of pickOrderedKeys(groqKeys)) {
       const textModels = ["openai/gpt-oss-120b", "meta-llama/llama-4-scout-17b-16e-instruct", "openai/gpt-oss-20b"];
       for (const gm of textModels) {
         const ans = await callOpenAICompat(
@@ -282,11 +400,12 @@ export async function POST(request) {
         if (ans) return Response.json({ success: true, answer: ans, provider: `groq:${gm}` }, { status: 200, headers: CORS_HEADERS });
       }
     }
-    for (const key of openrouterKeys) {
+    // 5. Other Keys (OpenRouter / Kilo)
+    for (const key of pickOrderedKeys(openrouterKeys)) {
       const ans = await callOpenAICompat("https://openrouter.ai/api/v1/chat/completions", "openrouter/free", textMessages, 900, key);
       if (ans) return Response.json({ success: true, answer: ans, provider: "openrouter:free" }, { status: 200, headers: CORS_HEADERS });
     }
-    for (const key of kiloKeys) {
+    for (const key of pickOrderedKeys(kiloKeys)) {
       const ans = await callOpenAICompat("https://ai-gateway.kilo.ai/api/v1/chat/completions", "nvidia/nemotron-3.5-lightning:free", textMessages, 1800, key, { reasoning: { effort: "low" } });
       if (ans) return Response.json({ success: true, answer: ans, provider: "kilo:key" }, { status: 200, headers: CORS_HEADERS });
     }
