@@ -107,7 +107,7 @@ async function callGemini(apiKey, promptText, imageBase64, isExplain) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             contents: [{ parts }],
-            generationConfig: { maxOutputTokens: isExplain ? 900 : 450, temperature: 0.1 }
+            generationConfig: { maxOutputTokens: isExplain ? 1400 : 900, temperature: 0.1 }
           })
         },
         18000
@@ -198,12 +198,15 @@ export async function POST(request) {
   const kiloKeys = parseKeys(process.env.KILO_API_KEY);
   const keyErrors = [];
 
-  // 1. Server-Managed Keys (Zero wait, hidden securely on Vercel!)
+  // 1. Server-Managed Keys (Priority: 1. Gemini API -> 2. Groq API -> 3. OpenRouter/Kilo)
+  const gStart = geminiKeys.length > 1 ? (rrIdx++ % geminiKeys.length) : 0;
+  const orderedGeminiKeys = geminiKeys.map((_, idx) => geminiKeys[(gStart + idx) % geminiKeys.length]);
+
   if (needVisionFirst) {
     const visionInstruction = `Read everything in this image accurately in its original language.
 - ONLY if actual multiple-choice options (A, B, C, D or 1, 2, 3, 4) visibly exist in the image, write "Fact:" (1 concise sentence) then "Answer: **(Letter) Exact Option Text**".
 - If there are NO A/B/C/D MCQ options in the image (e.g. a chat message, job/internship post, notice, article, or open question), do NOT invent or mention any (A)/(B)/(C)/(D) option letters — simply give the **Direct Answer** or clear summary in bold first.`;
-    for (const key of geminiKeys) {
+    for (const key of orderedGeminiKeys) {
       const gRes = await callGemini(
         key,
         visionInstruction,
@@ -239,6 +242,11 @@ export async function POST(request) {
       }
     }
   } else {
+    const geminiTextPrompt = `${systemContent}\n\n${textPrompt}`;
+    for (const key of orderedGeminiKeys) {
+      const gRes = await callGemini(key, geminiTextPrompt, null, isExplain);
+      if (gRes) return Response.json({ success: true, ...gRes }, { status: 200, headers: CORS_HEADERS });
+    }
     const textMessages = [
       { role: "system", content: systemContent },
       { role: "user", content: textPrompt }
@@ -273,10 +281,6 @@ export async function POST(request) {
         );
         if (ans) return Response.json({ success: true, answer: ans, provider: `groq:${gm}` }, { status: 200, headers: CORS_HEADERS });
       }
-    }
-    for (const key of geminiKeys) {
-      const gRes = await callGemini(key, textPrompt, null, isExplain);
-      if (gRes) return Response.json({ success: true, ...gRes }, { status: 200, headers: CORS_HEADERS });
     }
     for (const key of openrouterKeys) {
       const ans = await callOpenAICompat("https://openrouter.ai/api/v1/chat/completions", "openrouter/free", textMessages, 900, key);
